@@ -1,0 +1,63 @@
+name: Windows verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install verification modules
+        run: |
+          Install-PSResource -Name Pester -Version 5.9.2 -Repository PSGallery -Scope CurrentUser -TrustRepository
+          Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -Scope CurrentUser -TrustRepository
+
+      - name: Check syntax, encoding, and lint
+        run: ./scripts/Test-Repository.ps1 -StaticOnly
+
+      - name: Run functional tests
+        run: ./scripts/Test-Repository.ps1 -PesterOnly
+
+      - name: Verify the standalone build
+        run: |
+          $smokeDirectory = Join-Path $env:RUNNER_TEMP 'DedupPortable'
+          $bundlePath = Join-Path $smokeDirectory 'DedupMasterPro.ps1'
+          $null = ./scripts/Build-SingleFile.ps1 -OutputPath $bundlePath
+          $initialHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash
+          $null = ./scripts/Build-SingleFile.ps1 -OutputPath $bundlePath
+          if ((Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256).Hash -ne $initialHash) {
+            throw 'The second standalone build produced different bytes.'
+          }
+
+          Push-Location -LiteralPath $smokeDirectory
+          try {
+            $stateDirectory = Join-Path $smokeDirectory 'state'
+            $preview = & $bundlePath -Mode Configure -MinSizeMB 0.125 -StateDirectory $stateDirectory
+            if ($preview.MinSizeMB -ne 0.125 -or (Test-Path -LiteralPath $stateDirectory)) {
+              throw 'The standalone configuration preview returned an unexpected result.'
+            }
+          } finally {
+            Pop-Location
+          }
+          Write-Output "Standalone build SHA-256 $initialHash"

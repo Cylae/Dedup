@@ -59,4 +59,6 @@ Get-FileHash .\dist\DedupMasterPro.ps1 -Algorithm SHA256
 
 The verification runner checks PowerShell syntax, source encoding, and PSScriptAnalyzer findings. It then starts Pester 5 in a fresh PowerShell process to isolate installed Pester versions. Use `-StaticOnly` for source checks or `-PesterOnly` for functional tests.
 
+[Windows verification](../.github/workflows/windows-verification.yml) runs those checks in separate PowerShell processes on push and pull request events targeting `main`. It also builds the portable script twice, compares the SHA-256 digests, and runs a configuration preview from the runner's temporary directory. You can start the workflow manually from GitHub Actions.
+
 The tests use isolated NTFS fixtures for hardlink graphs, the link ceiling, locking, long paths, drift, recovery, collision protection, and migration checks. They use an executable rclone fixture for streamed inventory, command failures, and remote drift. The migration suite exercises real Robocopy and injects corruption at the copy boundary. Coverage of physical cross-volume behavior, live Drive accounts, elevated hardware telemetry, and graceful shutdown of a running DriveFS client depends on the host and available services.
