@@ -1,0 +1,111 @@
+# Commands and configuration
+
+Run `DedupMaster.ps1` from PowerShell 7.4 or later on Windows. The launcher restores the caller's console encoding on exit. To use the commands directly, import the module from the repository root.
+
+```powershell
+Import-Module .\DedupMasterPro.psd1
+Get-Command -Module DedupMasterPro
+Get-Help Invoke-DedupAutoPilot -Full
+```
+
+## Modes and confirmation
+
+| CLI mode | Module command | Purpose | Live token |
+|---|---|---|---|
+| `Menu` | `Invoke-DedupMaster` | Interactive dashboard and reviewer | Varies by operation |
+| `Audit` | `Invoke-StorageAudit` | Export text and JSON storage reports | |
+| `Scan` | `Invoke-DedupScan` | Find duplicate groups and optionally export them | `EXECUTE` to save scan state |
+| `Auto` or `-AutoMode` | `Invoke-DedupAutoPilot` | Export a preflight plan and optionally apply it | `EXECUTE` |
+| `Restore` | `Restore-DedupQuarantine` | List manifests, preview recovery, or restore entries | `RESTORE` |
+| `Migrate` | `Invoke-SafeFolderMigration` | Preview a folder move or copy, verify, and quarantine the source | `MIGRATE` |
+| `DriveFS` | `Invoke-DriveFsCacheTool` | Inspect account caches or move them to quarantine | `PURGE` |
+| `Configure` | `Invoke-DedupMaster -Mode Configure` | Preview or save settings | `EXECUTE` |
+
+Headless live operations require `-Live -ExecutionToken <TOKEN>`. The menu starts in dry-run mode unless you launch it with `-Live`. Select `l` and type `LIVE` to enable it for that session. Each subsequent batch still requires its own token. Use `-WhatIf` on mutating commands for an additional PowerShell preview. AutoPilot's regular dry-run writes its preflight CSV, while `-WhatIf` previews the plan without writing it.
+
+## Scan local and Drive files
+
+```powershell
+$reports = Join-Path $env:LOCALAPPDATA 'DedupMaster-Reports'
+$scan = .\DedupMaster.ps1 -Mode Scan -LocalPaths 'D:\Media','E:\Backup' `
+    -DriveRemote 'gdrive:Media' -MinSizeMB 1 -KeepPolicy LocalFirst `
+    -ExcludedExtensions '.tmp','.part' -ExportReport -OutputDir $reports
+$scan.Statistics
+$scan.Groups | Select-Object Id,Kind,SizeBytes,RecoverableBytes
+```
+
+Supply a named direct Google Drive backend for `-DriveRemote`. A Drive-only scan can omit `-LocalPaths`. A scan with neither scope option uses eligible fixed local volumes. To limit a scan to explicit roots, pass them as an array from an existing PowerShell session.
+
+| Option | Effect |
+|---|---|
+| `-MinSizeMB` | Minimum byte size expressed in MiB. The default is 1 MiB. |
+| `-IncludeEmpty` | Permit zero-byte entries when the minimum size also permits them. |
+| `-KeepPolicy` | Choose `Newest`, `Oldest`, `LocalFirst`, `DriveFirst`, or `ShortestPath`. |
+| `-ProtectedPaths` | Give specified path trees priority and exclude them from automatic removal. Local protection follows all NTFS peer names. |
+| `-ExcludedExtensions` | Skip the final filename extension. Values are case-insensitive and accept an optional leading dot. |
+| `-CustomCloudExclusions` | Exclude additional local roots from storage traversal. |
+| `-ExportReport -OutputDir` | Save the scan result as JSON. The default directory is the Desktop. |
+| `-StateDirectory` | Use a separate local directory for settings, caches, and manifests. |
+
+Dry-run scans can read existing hashes. An authorized live scan saves the hash cache and scan snapshot after the scan completes. For a direct module call, `Invoke-DedupScan` also accepts `-DriveTimeoutSeconds` and a .NET `CancellationToken`.
+
+## AutoPilot
+
+```powershell
+$reports = Join-Path $env:LOCALAPPDATA 'DedupMaster-Reports'
+$plan = .\DedupMaster.ps1 -AutoMode -AutoStrategy QuarantineOnly `
+    -LocalPaths 'D:\Media' -OutputDir $reports
+$plan.PlanPath
+$plan.Plan | Format-Table Action,TargetPath,SurvivorPath,PeerCount
+
+# After reviewing the scope and the plan
+$batch = .\DedupMaster.ps1 -AutoMode -AutoStrategy QuarantineOnly `
+    -LocalPaths 'D:\Media' -OutputDir $reports -Live -ExecutionToken EXECUTE
+$batch.WalPath
+```
+
+AutoPilot builds the plan again before a live batch, so it uses the current scan and live verification. Review the live batch's CSV and journal when reconciling its results. The module command accepts `-Scan $scan` to plan from an in-memory scan. Live verification still checks each candidate. `-LocalDeleteMode RecycleBin` requests Shell recycling for eligible local targets. The default is `Quarantine`.
+
+| Strategy | Plan |
+|---|---|
+| `HardlinkOnly` | Hardlink eligible local duplicates to an eligible survivor on each NTFS volume. |
+| `SmartQuarantine` | Prefer eligible hardlinks and send remaining eligible local targets to the configured reversible backend. |
+| `SmartTrash` | Prefer eligible local hardlinks and send eligible Drive targets to Trash. |
+| `QuarantineOnly` | Send eligible local targets to the configured reversible backend. |
+| `TrashOnly` | Send eligible Drive targets to Trash. |
+| `AuditOnly` | Produce a scan and an empty action plan. This is the default strategy. |
+
+Use `-AllowPeerRemoval` only when you want to move every confirmed in-scope name for a selected hardlinked inode. A peer graph with excluded or undiscovered names blocks that operation. AutoPilot reports logical bytes and identifies actions eligible to release an inode. Quarantine and Trash retain data.
+
+## Interactive reviewer
+
+Select menu item `2`, then filter all active groups, local-only groups, mixed groups, or Drive-only groups. Review the numbered copies, the `[AUTO-KEEP]` candidate, protection markers, and NTFS peer counts.
+
+| Input | Result |
+|---|---|
+| `N` or `k N` | Keep copy N and plan removal of the other eligible copies. |
+| `h N` | Keep copy N and plan eligible same-volume hardlinks. |
+| `d N,M` | Plan removal of selected copies while retaining a verified survivor. |
+| `o N` | Select a safe local copy in Explorer. |
+| `p N` | List known NTFS peer paths and scan coverage. |
+| `a` | Apply the configured survivor policy to the group. |
+| `s` or Enter | Skip the group. |
+| `b` | Go to the previous unresolved group. |
+| `q` | Return to the menu. |
+
+Live review requires `OVERRIDE` before an explicitly selected protected operation and `PEERS` before moving a complete multi-link target. Both prompts precede the final `EXECUTE` token. AutoPilot leaves protected targets out of automated removal.
+
+## Persist settings
+
+Preview settings by omitting the live arguments. Supply empty arrays from PowerShell to clear list settings.
+
+```powershell
+.\DedupMaster.ps1 -Mode Configure
+.\DedupMaster.ps1 -Mode Configure -KeepPolicy LocalFirst -MinSizeMB 1 `
+    -ProtectedPaths 'D:\Originals','gdrive:Originals' `
+    -CustomCloudExclusions 'X:\CloudMirror' -ExcludedExtensions '.tmp','.part' `
+    -Live -ExecutionToken EXECUTE
+.\DedupMaster.ps1 -Mode Configure -ExcludedExtensions @() -Live -ExecutionToken EXECUTE
+```
+
+Settings are stored in `%LOCALAPPDATA%\DedupMaster\config.json` unless `-StateDirectory` is supplied. Relative local paths are resolved when the configuration is updated. Live mode belongs to the current launch and is excluded from saved settings.

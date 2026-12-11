@@ -1,0 +1,211 @@
+function Test-DedupDrivePath {
+    param([string]$Path)
+    return ($Path -notmatch '^[A-Za-z]:' -and
+        $Path -match '^[\p{L}\p{N}_.+@](?:[\p{L}\p{N}_.+@ -]*[\p{L}\p{N}_.+@-])?:')
+}
+
+function Normalize-DedupPath {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '',
+        Justification = 'Private path normalization preserves non-display path and provider semantics.')]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [ValidateSet('Local','Drive')][string]$Source = 'Local'
+    )
+    if ($Source -eq 'Drive') {
+        if (!(Test-DedupDrivePath $Path)) {
+            throw "Invalid configured rclone remote path: $Path"
+        }
+        $separator = $Path.IndexOf(':')
+        $relative = $Path.Substring($separator + 1).Replace('\', '/').Trim('/') -replace '/+', '/'
+        if ($relative -match '(^|/)\.{1,2}(/|$)' -or $relative.Contains([char]0)) {
+            throw "Ambiguous rclone path: $Path"
+        }
+        return $Path.Substring(0, $separator + 1) + $relative
+    }
+
+    $clean = $Path.Replace('/', '\')
+    if ($clean.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $clean = '\\' + $clean.Substring(8)
+    } elseif ($clean.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
+        $clean = $clean.Substring(4)
+    }
+    if ($clean.StartsWith('\\.\') -or $clean.StartsWith('\\?\') -or $clean -match '^[A-Za-z]:(?!\\)') {
+        throw "Unsupported Windows path: $Path"
+    }
+    $baseDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path
+    $full = [IO.Path]::GetFullPath($clean, $baseDirectory)
+    if ($full -notmatch '^[A-Za-z]:\\|^\\\\[^\\]+\\[^\\]+') {
+        throw "Unsupported Windows path: $Path"
+    }
+    $root = [IO.Path]::GetPathRoot($full)
+    $relative = $full.Substring($root.Length)
+    foreach ($segment in $relative.Split('\', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($segment -match '[<>:"|?*\x00-\x1f]|[. ]$|^(?i:CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])(?:\.|$)') {
+            throw "Ambiguous Windows path: $Path"
+        }
+    }
+    if ($relative.Length -eq 0) { return $root }
+    return $full.TrimEnd('\')
+}
+
+function Test-DedupPathPrefix {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Prefix,
+        [ValidateSet('Local','Drive')][string]$Source = 'Local'
+    )
+    $full = Normalize-DedupPath $Path $Source
+    $base = Normalize-DedupPath $Prefix $Source
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+    if ($Source -eq 'Drive') {
+        $fullParts = $full.Split(':', 2)
+        $baseParts = $base.Split(':', 2)
+        # A profile supplied by the environment can match multiple spellings of its name.
+        if (![string]::Equals($fullParts[0], $baseParts[0], [StringComparison]::OrdinalIgnoreCase)) { return $false }
+        $full = $fullParts[1]
+        $base = $baseParts[1]
+        if (!$base.Length) { return $true }
+        $comparison = [StringComparison]::Ordinal
+    }
+    if ([string]::Equals($full, $base, $comparison)) { return $true }
+    if ($Source -eq 'Drive') {
+        $base += '/'
+    } elseif (!$base.EndsWith('\')) {
+        $base += '\'
+    }
+    return $full.StartsWith($base, $comparison)
+}
+
+function Test-DedupCloudVolume {
+    param([Parameter(Mandatory)]$Volume)
+    $evidence = foreach ($property in @('ProviderName','FileSystem','Description','FilterDriver','DriverName')) {
+        $field = $Volume.PSObject.Properties[$property]
+        if ($null -ne $field) { [string]$field.Value }
+    }
+    if (($evidence -join ' ') -match '(?i)google\s*drive|drive\s*file\s*stream|drivefs|onedrive|dropbox|icloud|dokan|winfsp|cbflt|rclone') {
+        return $true
+    }
+    foreach ($property in 'VolumeName','VolumeLabel') {
+        $field = $Volume.PSObject.Properties[$property]
+        if ($null -ne $field -and [string]$field.Value -match '^(Google Drive|Google DriveFS|Drive File Stream|OneDrive|Dropbox|iCloud Drive)$') {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-DedupCloudRoots {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '',
+        Justification = 'Private discovery returns all exclusions for one consistent traversal policy.')]
+    param([string[]]$CustomCloudExclusions = @())
+    $roots = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($root in $CustomCloudExclusions) {
+        $null = $roots.Add((Normalize-DedupPath $root))
+    }
+    $candidates = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial)
+    if ($env:USERPROFILE) {
+        $candidates += @(
+            [IO.Path]::Combine($env:USERPROFILE, 'Dropbox'),
+            [IO.Path]::Combine($env:USERPROFILE, 'iCloudDrive'),
+            [IO.Path]::Combine($env:USERPROFILE, 'iCloudPhotos')
+        )
+    }
+    foreach ($base in @($env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }) {
+        $dropboxConfig = [IO.Path]::Combine($base, 'Dropbox', 'info.json')
+        try {
+            if ([IO.File]::Exists($dropboxConfig)) {
+                $accounts = Read-DedupJson -Path $dropboxConfig
+                foreach ($account in $accounts.Values) {
+                    if ($account -is [Collections.IDictionary] -and $account['path']) {
+                        $candidates += [string]$account['path']
+                    }
+                }
+            }
+        } catch { Write-Verbose "Could not read Dropbox configuration: $_" }
+    }
+    $registryRoot = 'HKCU:\Software\Google\DriveFS'
+    try {
+        if (Test-Path -LiteralPath $registryRoot) {
+            foreach ($key in @((Get-Item -LiteralPath $registryRoot)) + @(Get-ChildItem -LiteralPath $registryRoot -Recurse)) {
+                foreach ($valueName in $key.GetValueNames()) {
+                    if ($valueName -match '^(MountPoint|MountPath|DriveLetter|MountLocation|DefaultMountPoint|DefaultDriveLetter)$') {
+                        $value = [string]$key.GetValue($valueName)
+                        if ($value -match '^([A-Za-z]):?\\?$') { $value = "$($Matches[1]):\" }
+                        if ($value -match '^[A-Za-z]:\\|^\\\\') { $candidates += $value }
+                    }
+                }
+            }
+        }
+    } catch { Write-Verbose "Could not read DriveFS mount configuration: $_" }
+    foreach ($disk in @(Get-DedupLogicalDisk)) {
+        $driverPath = [DedupMaster.Native.DedupNativeV3]::GetDosDeviceTarget($disk.DeviceID)
+        if ((Test-DedupCloudVolume $disk) -or $disk.DriveType -eq 4 -or $driverPath.StartsWith('\??\') -or
+            (Test-DedupCloudVolume ([pscustomobject]@{ FilterDriver = $driverPath }))) {
+            $candidates += "$($disk.DeviceID)\"
+        }
+    }
+    foreach ($root in $candidates | Where-Object { $_ }) {
+        $null = $roots.Add((Normalize-DedupPath $root))
+    }
+    # Resolve DOS short names from directory metadata without traversing excluded roots.
+    $knownRoots = @($roots)
+    foreach ($root in $knownRoots) {
+        if ($root.StartsWith('\\')) { continue }
+        $parent = [IO.Path]::GetDirectoryName($root)
+        if (!$parent) { continue }
+        $canonicalParent = Resolve-DedupLocalSafePath -Path $parent -CloudRoots $knownRoots
+        if (!$canonicalParent) { continue }
+        $leaf = [IO.Path]::Combine($canonicalParent, [IO.Path]::GetFileName($root))
+        try {
+            $metadata = [DedupMaster.Native.DedupNativeV3]::GetMetadata($leaf)
+            if ($metadata.Name) { $null = $roots.Add([IO.Path]::Combine($canonicalParent, $metadata.Name)) }
+        } catch { Write-Verbose "Could not resolve cloud exclusion '$root': $_" }
+    }
+    return @($roots)
+}
+
+function Test-DedupLocalPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string[]]$CloudRoots = @(),
+        [switch]$AllowMissing
+    )
+    return [bool](Resolve-DedupLocalSafePath -Path $Path -CloudRoots $CloudRoots -AllowMissing:$AllowMissing)
+}
+
+function Resolve-DedupLocalSafePath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string[]]$CloudRoots = @(),
+        [switch]$AllowMissing
+    )
+    $full = Normalize-DedupPath $Path
+    if ($full.StartsWith('\\')) { return }
+    foreach ($root in $CloudRoots) {
+        if (Test-DedupPathPrefix $full $root) { return }
+    }
+    $driveRoot = [IO.Path]::GetPathRoot($full)
+    $canonical = $driveRoot
+    $parts = @('') + $full.Substring($driveRoot.Length).Split('\', [StringSplitOptions]::RemoveEmptyEntries)
+    for ($index = 0; $index -lt $parts.Count; $index++) {
+        $part = $parts[$index]
+        $current = if ($part.Length) { [IO.Path]::Combine($canonical, $part) } else { $canonical }
+        try {
+            $metadata = [DedupMaster.Native.DedupNativeV3]::GetMetadata($current)
+            if ([DedupMaster.Native.DedupNativeV3]::IsUnsafe($metadata.Attributes, $metadata.ReparseTag)) { return }
+            if ($part.Length) {
+                $canonical = [IO.Path]::Combine($canonical, $metadata.Name)
+                foreach ($root in $CloudRoots) {
+                    if (Test-DedupPathPrefix $canonical $root) { return }
+                }
+            }
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($AllowMissing -and $index -gt 0 -and $cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -in 2,3) {
+                return [IO.Path]::Combine($canonical, ($parts[$index..($parts.Count - 1)] -join '\'))
+            }
+            return
+        }
+    }
+    return $canonical
+}

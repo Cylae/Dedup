@@ -1,0 +1,410 @@
+function Test-DedupCanHardlink {
+    param([Parameter(Mandatory)]$Survivor, [Parameter(Mandatory)]$Target)
+
+    return ($Survivor.Source -eq 'Local' -and $Target.Source -eq 'Local' -and
+        $Survivor.FileSystem -eq 'NTFS' -and $Target.FileSystem -eq 'NTFS' -and
+        $Survivor.VolumeRoot -eq $Target.VolumeRoot -and
+        $Survivor.VolumeSerialNumber -eq $Target.VolumeSerialNumber -and
+        $Survivor.InodeKey -ne $Target.InodeKey -and $Survivor.LinkCount -lt 1023 -and
+        $Target.LinkCount -eq 1 -and $Survivor.SHA256 -and $Survivor.SHA256 -eq $Target.SHA256)
+}
+
+function ConvertTo-DedupPlanRow {
+    param($Group, $Survivor, $Target, [string]$Action, [switch]$AllowPeerRemoval)
+
+    [pscustomobject]@{
+        GroupId = $Group.Id
+        Action = $Action
+        TargetSource = $Target.Source
+        TargetPath = $Target.FullPath
+        SurvivorSource = $Survivor.Source
+        SurvivorPath = $Survivor.FullPath
+        SizeBytes = $Target.SizeBytes
+        PeerCount = $Target.LinkCount
+        PotentialReclaimableBytes = if ($Target.Source -eq 'Drive' -or $Target.LinkCount -eq 1 -or $AllowPeerRemoval) {
+            $Target.SizeBytes
+        } else { 0 }
+        HardlinkReclaimableLogicalBytes = if ($Action -eq 'HardlinkLocal') { $Target.SizeBytes } else { 0 }
+    }
+}
+
+function Get-DedupActionPlan {
+    param(
+        [Parameter(Mandatory)]$Scan,
+        [Parameter(Mandatory)][string]$Strategy,
+        [string]$KeepPolicy = 'LocalFirst',
+        [string[]]$ProtectedPaths,
+        [switch]$AllowPeerRemoval
+    )
+
+    if ($Strategy -eq 'AuditOnly') { return }
+    foreach ($group in @($Scan.Groups | Sort-Object Id)) {
+        $entries = @(
+            foreach ($entry in $group.Entries) {
+                if ($entry.Deleted) { continue }
+                if (!$entry.IsProtected -and $ProtectedPaths -and
+                    (Test-DedupEntryProtection -Entry $entry -ProtectedPaths $ProtectedPaths)) {
+                    $copy = $entry.PSObject.Copy()
+                    $copy.IsProtected = $true
+                    $copy
+                } else { $entry }
+            }
+        )
+        if ($entries.Count -lt 2) { continue }
+        if ($Strategy -eq 'HardlinkOnly') {
+            $localVolumes = $entries | Where-Object { $_.Source -eq 'Local' -and $_.FileSystem -eq 'NTFS' } |
+                Group-Object VolumeRoot, VolumeSerialNumber
+            foreach ($volume in @($localVolumes | Sort-Object Name)) {
+                if ($volume.Count -lt 2) { continue }
+                $canonical = Select-DedupSurvivor -Entries $volume.Group -KeepPolicy $KeepPolicy
+                if ($canonical.IsProtected) { continue }
+                $capacity = 1023 - $canonical.LinkCount
+                foreach ($target in @($volume.Group | Sort-Object FullPath)) {
+                    if ($capacity -lt 1) { break }
+                    if (-not $target.IsProtected -and (Test-DedupCanHardlink -Survivor $canonical -Target $target)) {
+                        ConvertTo-DedupPlanRow -Group $group -Survivor $canonical -Target $target -Action HardlinkLocal
+                        $capacity--
+                    }
+                }
+            }
+            continue
+        }
+        $canonical = Select-DedupSurvivor -Entries $entries -KeepPolicy $KeepPolicy
+        $capacity = 1023 - $canonical.LinkCount
+        foreach ($target in @($entries | Sort-Object Source, FullPath)) {
+            if ($target -eq $canonical -or $target.IsProtected) { continue }
+            $action = $null
+            if ($target.Source -eq 'Drive' -and $Strategy -in @('SmartTrash', 'TrashOnly')) {
+                $action = 'TrashDrive'
+            }
+            elseif ($capacity -gt 0 -and $Strategy -in @('SmartQuarantine', 'SmartTrash') -and
+                -not $canonical.IsProtected -and (Test-DedupCanHardlink -Survivor $canonical -Target $target)) {
+                $action = 'HardlinkLocal'
+                $capacity--
+            }
+            elseif ($target.Source -eq 'Local' -and $Strategy -in @('SmartQuarantine', 'QuarantineOnly') -and
+                ($target.LinkCount -eq 1 -or ($AllowPeerRemoval -and $target.InScopePeerPaths.Count -eq $target.LinkCount))) {
+                $action = 'QuarantineLocal'
+            }
+            if ($action) {
+                ConvertTo-DedupPlanRow -Group $group -Survivor $canonical -Target $target -Action $action -AllowPeerRemoval:$AllowPeerRemoval
+            }
+        }
+    }
+}
+
+function Invoke-DedupActionBatch {
+    param(
+        [Parameter(Mandatory)]$Scan,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Plan,
+        [switch]$Live,
+        [string]$ExecutionToken,
+        [string]$OverrideToken,
+        [switch]$AllowPeerRemoval,
+        [ValidateSet('Quarantine', 'SameDriveQuarantine', 'RecycleBin')][string]$LocalDeleteMode = 'Quarantine',
+        [string[]]$ProtectedPaths,
+        [string[]]$CustomCloudExclusions,
+        [string]$StateDirectory = (Get-DedupStateDirectory),
+        [switch]$PersistScan,
+        [long]$RecycleMaxBytes = 4GB
+    )
+
+    if ($WhatIfPreference -or -not (Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken EXECUTE)) {
+        return [pscustomobject]@{
+            DryRun = $true; Plan = $Plan; Results = @(); WalPath = $null
+            ScanSnapshotPath = $null; ScanSnapshotError = $null
+        }
+    }
+    $gate = Enter-DedupMutation
+    $wal = $null
+    $memo = [pscustomobject]@{ Key = $null; Lease = $null; Path = $null }
+    try {
+        $wal = New-DedupWal -StateDirectory $StateDirectory
+        $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
+        $ProtectedPaths = @(Resolve-DedupProtectedPath -ProtectedPaths $ProtectedPaths -CloudRoots $cloudRoots)
+        $groups = @{}
+        foreach ($group in $Scan.Groups) { $groups.Add([string]$group.Id, $group) }
+        $results = [Collections.Generic.List[object]]::new()
+        foreach ($row in $Plan) {
+            $group = $groups[[string]$row.GroupId]
+            if (-not $group) { throw 'SAFETY_ABORT: The plan references an unknown group.' }
+            $active = @($group.Entries | Where-Object { -not $_.Deleted })
+            $survivors = @($active | Where-Object { Test-DedupEntryPath -Entry $_ -Path $row.SurvivorPath })
+            $targets = @($active | Where-Object { Test-DedupEntryPath -Entry $_ -Path $row.TargetPath })
+            if ($active.Count -lt 2 -or $survivors.Count -ne 1 -or $targets.Count -ne 1) {
+                throw 'SAFETY_ABORT: Removal requires one distinct active target and one verified active survivor.'
+            }
+            $survivor = $survivors[0]
+            $target = $targets[0]
+            if ($survivor -eq $target -or ($survivor.Source -eq 'Local' -and $target.Source -eq 'Local' -and
+                    $survivor.InodeKey -eq $target.InodeKey) -or ($survivor.Source -eq 'Drive' -and
+                    $target.Source -eq 'Drive' -and $survivor.DriveId -eq $target.DriveId)) {
+                throw 'SAFETY_ABORT: Target and survivor reference the same underlying file.'
+            }
+            $overrideProtection = $OverrideToken -ceq 'OVERRIDE'
+            if (-not $overrideProtection -and (Test-DedupEntryProtection -Entry $target -ProtectedPaths $ProtectedPaths)) {
+                throw "SAFETY_ABORT: Protected target '$($target.FullPath)'."
+            }
+            $algorithm = Get-DedupPairAlgorithm -Survivor $survivor -Target $target
+            $action = [string]$row.Action
+            if ($action -notin @('QuarantineLocal', 'HardlinkLocal', 'TrashDrive') -or
+                ($action -eq 'TrashDrive' -and $target.Source -ne 'Drive') -or
+                ($action -ne 'TrashDrive' -and $target.Source -ne 'Local')) {
+                throw 'SAFETY_ABORT: The plan action does not match the target.'
+            }
+            if ($action -eq 'HardlinkLocal' -and (
+                    -not (Test-DedupCanHardlink -Survivor $survivor -Target $target) -or
+                    (-not $overrideProtection -and (Test-DedupEntryProtection -Entry $survivor -ProtectedPaths $ProtectedPaths)))) {
+                throw 'SAFETY_ABORT: The planned hardlink is ineligible or would mutate a protected survivor.'
+            }
+            if ($memo.Lease -and ($survivor.Source -ne 'Local' -or -not (Test-DedupEntryPath -Entry $survivor -Path $memo.Path))) {
+                $memo.Lease.Dispose()
+                $memo.Key = $null
+                $memo.Lease = $null
+            }
+            if ($survivor.Source -eq 'Local') {
+                $survivorLease = Open-DedupLocalEvidence -Entry $survivor -Algorithm $algorithm -CloudRoots $cloudRoots -Memo $memo
+                $memo.Path = $survivor.FullPath
+                if ($action -eq 'HardlinkLocal') {
+                    Assert-DedupPeerPolicy -Entry $survivor -Identity $survivorLease.Identity -ProtectedPaths $ProtectedPaths -OverrideProtection:$overrideProtection
+                }
+            }
+            $targetPaths = @($target.FullPath)
+            $targetPeers = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            if ($target.Source -eq 'Local') {
+                $targetLease = Open-DedupLocalEvidence -Entry $target -Algorithm $algorithm -CloudRoots $cloudRoots
+                try {
+                    Assert-DedupPeerPolicy -Entry $target -Identity $targetLease.Identity -ProtectedPaths $ProtectedPaths -OverrideProtection:$overrideProtection
+                    foreach ($peer in $target.PeerPaths) {
+                        [void]$targetPeers.Add((Normalize-DedupPath -Path $peer -Source Local))
+                    }
+                    if ($target.LinkCount -gt 1) {
+                        if (-not $AllowPeerRemoval -or $target.InScopePeerPaths.Count -ne $target.LinkCount) {
+                            throw 'SAFETY_ABORT: Hardlink peers require explicit allowance and complete in-scope coverage.'
+                        }
+                        $targetPaths = @($target.InScopePeerPaths | Sort-Object)
+                        $expectedPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                        foreach ($peer in $target.PeerPaths) {
+                            [void]$expectedPaths.Add((Normalize-DedupPath -Path $peer -Source Local))
+                        }
+                        foreach ($peer in $targetPaths) {
+                            if (-not $expectedPaths.Remove((Normalize-DedupPath -Path $peer -Source Local)) -or
+                                -not (Test-DedupLocalPath -Path $peer -CloudRoots $cloudRoots)) {
+                                throw "SAFETY_ABORT: Unsafe or unavailable hardlink peer '$peer'."
+                            }
+                        }
+                    }
+                }
+                finally { $targetLease.Dispose() }
+            }
+            foreach ($path in $targetPaths) {
+                $quarantine = $null
+                $backup = $null
+                $fallback = $null
+                $recycle = $false
+                if ($action -eq 'QuarantineLocal') {
+                    $quarantine = Get-DedupQuarantinePath -Path $path -SessionStamp $wal.SessionStamp -VolumeRoot $target.VolumeRoot
+                    if ($LocalDeleteMode -eq 'RecycleBin') {
+                        $fallback = Get-DedupRecycleFallback -Path $path -VolumeRoot $target.VolumeRoot -SizeBytes $target.SizeBytes -RecycleMaxBytes $RecycleMaxBytes
+                        if (-not $fallback -and $target.LinkCount -gt 1) {
+                            $fallback = 'The peer set is retained together for journaled restoration.'
+                        }
+                        if (-not $fallback -and $quarantine.Length -ge 255) {
+                            $fallback = 'The verified staging path has at least 255 characters.'
+                        }
+                        $recycle = -not $fallback
+                    }
+                }
+                elseif ($action -eq 'HardlinkLocal') {
+                    $suffix = ".dedup_bak_$([guid]::NewGuid().ToString('N'))"
+                    $backup = if ([IO.Path]::GetFileName($path).Length + $suffix.Length -le 255) {
+                        "$path$suffix"
+                    } else { [IO.Path]::Combine([IO.Path]::GetDirectoryName($path), $suffix) }
+                }
+                $record = [ordered]@{
+                    OperationId = [guid]::NewGuid().ToString()
+                    Action = $action
+                    SourcePath = $path
+                    TargetPath = $path
+                    SurvivorPath = $survivor.FullPath
+                    QuarantinePath = $quarantine
+                    BackupPath = $backup
+                    SizeBytes = $target.SizeBytes
+                    SHA256 = $target.SHA256
+                    MD5 = $target.MD5
+                    InodeKey = $target.InodeKey
+                    DriveId = $target.DriveId
+                    FallbackReason = $fallback
+                }
+                Invoke-DedupJournaledOperation -Wal $wal -Record $record -Operation {
+                    if ($survivor.Source -eq 'Drive') {
+                        Assert-DedupRemoteEvidence -Entry $survivor -Algorithm $algorithm
+                    }
+                    else {
+                        [void](Open-DedupLocalEvidence -Entry $survivor -Algorithm $algorithm -CloudRoots $cloudRoots -Memo $memo)
+                    }
+                    switch ($action) {
+                        'TrashDrive' { Invoke-DedupDriveTrash -Target $target -Algorithm $algorithm }
+                        'HardlinkLocal' {
+                            # The native operation holds its own verified survivor lease and owns rollback.
+                            $memo.Lease.Dispose()
+                            $memo.Lease = $null
+                            $memo.Key = $null
+                            Invoke-DedupHardlinkSwap -Survivor $survivor -Target $target -BackupPath $backup
+                        }
+                        'QuarantineLocal' {
+                            New-DedupSafeDirectory -Path ([IO.Path]::GetDirectoryName($quarantine)) -CloudRoots $cloudRoots
+                            if (-not (Test-DedupLocalPath -Path $path -CloudRoots $cloudRoots)) {
+                                throw "SAFETY_ABORT_DRIFT: Target path changed '$path'."
+                            }
+                            [DedupMaster.Native.DedupNativeV3]::MoveVerifiedFile(
+                                $path, $quarantine, $target.SHA256, $target.InodeKey, [string[]]@($targetPeers)
+                            )
+                        }
+                    }
+                }
+                $results.Add([pscustomobject]$record)
+                if ($action -eq 'QuarantineLocal') {
+                    [void]$targetPeers.Remove((Normalize-DedupPath -Path $path -Source Local))
+                    [void]$targetPeers.Add($quarantine)
+                }
+                if ($recycle) {
+                    $results.Add((Invoke-DedupRecycleStagedFile -Wal $wal -QuarantineRecord $record -Survivor $survivor -Target $target -Algorithm $algorithm))
+                }
+            }
+            if ($action -eq 'HardlinkLocal') {
+                $survivor.PeerPaths = @($survivor.PeerPaths) + $target.FullPath
+                $survivor.InScopePeerPaths = @($survivor.InScopePeerPaths) + $target.FullPath
+                $survivor.LinkCount++
+            }
+            $target.Deleted = $true
+        }
+        $snapshotPath = $null
+        $snapshotError = $null
+        if ($PersistScan -and $results.Count) {
+            try {
+                $candidate = Join-Path (Get-DedupStateDirectory $StateDirectory) 'last_scan_v3.json'
+                Write-DedupJsonAtomic -Path $candidate -Value $Scan
+                $snapshotPath = $candidate
+            }
+            catch { $snapshotError = $_.Exception.Message }
+        }
+        return [pscustomobject]@{
+            DryRun = $false; Plan = $Plan; Results = @($results.ToArray()); WalPath = $wal.Path
+            ScanSnapshotPath = $snapshotPath; ScanSnapshotError = $snapshotError
+        }
+    }
+    catch {
+        if ($wal -and [IO.File]::Exists([DedupMaster.Native.DedupNativeV3]::LongPath($wal.Path))) {
+            $failure = [InvalidOperationException]::new("$($_.Exception.Message) Recovery journal: $($wal.Path)", $_.Exception)
+            $failure.Data['DedupWalPath'] = $wal.Path
+            throw $failure
+        }
+        throw
+    }
+    finally {
+        if ($memo.Lease) { $memo.Lease.Dispose() }
+        $gate.ReleaseMutex()
+        $gate.Dispose()
+    }
+}
+
+function Export-DedupPlan {
+    param([object[]]$Plan, [string]$Strategy, [string]$OutputDir, [string[]]$CloudRoots)
+
+    $directory = Resolve-DedupOutputDirectory -OutputDir $OutputDir -CloudRoots $CloudRoots
+    New-DedupSafeDirectory -Path $directory -CloudRoots $CloudRoots
+    $stamp = "$(Get-DedupTimestamp)_$([guid]::NewGuid().ToString('N'))"
+    $path = Join-Path $directory "Dedup_AutoPlan_${Strategy}_$stamp.csv"
+    $columns = 'GroupId,Action,TargetSource,TargetPath,SurvivorSource,SurvivorPath,SizeBytes,PeerCount,PotentialReclaimableBytes,HardlinkReclaimableLogicalBytes'
+    $lines = if ($Plan.Count) { @($Plan | ConvertTo-Csv -NoTypeInformation) } else { @($columns) }
+    $stream = [IO.FileStream]::new([DedupMaster.Native.DedupNativeV3]::LongPath($path), 'CreateNew', 'Write', 'Read', 65536, 'WriteThrough')
+    try {
+        $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false, $true), 65536, $true)
+        try {
+            foreach ($line in $lines) { $writer.WriteLine($line) }
+            $writer.Flush()
+            $stream.Flush($true)
+        }
+        finally { $writer.Dispose() }
+    }
+    finally { $stream.Dispose() }
+    return $path
+}
+
+function Invoke-DedupAutoPilot {
+    <#
+    .SYNOPSIS
+    Export a deterministic duplicate-action plan and optionally execute it.
+    .DESCRIPTION
+    AuditOnly records an empty action plan. Mutating strategies require Live and the exact EXECUTE token.
+    The plan reports logical bytes eligible for removal and identifies each candidate's peer count.
+    AllowPeerRemoval permits quarantine of a complete set of in-scope hardlink peers.
+    .EXAMPLE
+    Invoke-DedupAutoPilot -AutoStrategy HardlinkOnly -LocalPaths 'D:\Videos' -OutputDir 'C:\Reports'
+    .EXAMPLE
+    Invoke-DedupAutoPilot -AutoStrategy QuarantineOnly -LocalPaths 'D:\Videos' -Live -ExecutionToken EXECUTE
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        $Scan,
+        [Alias('Strategy')][ValidateSet('HardlinkOnly', 'SmartQuarantine', 'SmartTrash', 'QuarantineOnly', 'TrashOnly', 'AuditOnly')][string]$AutoStrategy = 'AuditOnly',
+        [string[]]$LocalPaths,
+        [string]$DriveRemote,
+        [ValidateRange(0.0, 8796093022207.0)][double]$MinSizeMB,
+        [ValidateSet('Newest', 'Oldest', 'LocalFirst', 'DriveFirst', 'ShortestPath')][string]$KeepPolicy,
+        [ValidateSet('Quarantine', 'SameDriveQuarantine', 'RecycleBin')][string]$LocalDeleteMode,
+        [string[]]$ProtectedPaths,
+        [string[]]$ExcludedExtensions,
+        [string[]]$CustomCloudExclusions,
+        [switch]$ExportReport,
+        [string]$OutputDir,
+        [string]$StateDirectory = (Get-DedupStateDirectory),
+        [switch]$AllowPeerRemoval,
+        [switch]$Live,
+        [string]$ExecutionToken
+    )
+
+    $config = Get-DedupConfig -StateDirectory $StateDirectory
+    if (-not $PSBoundParameters.ContainsKey('KeepPolicy')) { $KeepPolicy = $config.KeepPolicy }
+    if (-not $PSBoundParameters.ContainsKey('LocalDeleteMode')) { $LocalDeleteMode = $config.LocalDeleteMode }
+    if (-not $PSBoundParameters.ContainsKey('ProtectedPaths')) { $ProtectedPaths = $config.ProtectedPaths }
+    if (-not $PSBoundParameters.ContainsKey('CustomCloudExclusions')) { $CustomCloudExclusions = $config.CustomCloudExclusions }
+    if (-not $Scan) {
+        $scanArgs = @{
+            StateDirectory = $StateDirectory
+            KeepPolicy = $KeepPolicy
+            ProtectedPaths = $ProtectedPaths
+            CustomCloudExclusions = $CustomCloudExclusions
+        }
+        foreach ($name in @('LocalPaths', 'DriveRemote', 'MinSizeMB', 'ExcludedExtensions', 'ExportReport', 'OutputDir')) {
+            if ($PSBoundParameters.ContainsKey($name)) { $scanArgs[$name] = $PSBoundParameters[$name] }
+        }
+        $Scan = Invoke-DedupScan @scanArgs
+    }
+    $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
+    $ProtectedPaths = @(Resolve-DedupProtectedPath -ProtectedPaths $ProtectedPaths -CloudRoots $cloudRoots)
+    $plan = @(Get-DedupActionPlan -Scan $Scan -Strategy $AutoStrategy -KeepPolicy $KeepPolicy -ProtectedPaths $ProtectedPaths -AllowPeerRemoval:$AllowPeerRemoval)
+    $planPath = if (!$WhatIfPreference) {
+        Export-DedupPlan -Plan $plan -Strategy $AutoStrategy -OutputDir $OutputDir -CloudRoots $cloudRoots
+    }
+    $approved = $false
+    if ($Live -and !$WhatIfPreference) {
+        $approved = (Confirm-DedupExecution -Live -ExecutionToken $ExecutionToken -RequiredToken EXECUTE) -and
+            $PSCmdlet.ShouldProcess("$($plan.Count) planned duplicate actions", $AutoStrategy)
+    }
+    $batch = @{
+        Scan = $Scan
+        Plan = $plan
+        Live = $approved
+        ExecutionToken = $ExecutionToken
+        LocalDeleteMode = $LocalDeleteMode
+        ProtectedPaths = $ProtectedPaths
+        CustomCloudExclusions = $CustomCloudExclusions
+        StateDirectory = $StateDirectory
+        AllowPeerRemoval = $AllowPeerRemoval
+        PersistScan = $true
+    }
+    $result = Invoke-DedupActionBatch @batch
+    $result | Add-Member -NotePropertyName PlanPath -NotePropertyValue $planPath -PassThru
+}

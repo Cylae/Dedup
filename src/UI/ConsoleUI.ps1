@@ -1,0 +1,214 @@
+function Show-DedupConsoleDashboard {
+    param([string[]]$CloudRoots, [bool]$Live)
+
+    $mode = if ($Live) { 'LIVE' } else { 'DRY RUN' }
+    Write-Information "DedupMaster Pro 3.0  [$mode]" -InformationAction Continue
+    try {
+        $topology = Get-DedupStorageTopology -CloudRoots $CloudRoots
+        foreach ($volume in $topology.Drives | Sort-Object DriveLetter) {
+            if ($volume.IsCloud) {
+                Write-Information "$($volume.Path)  [CLOUD MOUNT EXCLUDED]  $($volume.VolumeLabel)" -InformationAction Continue
+                continue
+            }
+            if (-not $volume.TotalBytes -or $null -eq $volume.FreeBytes) { continue }
+            $ratio = [Math]::Clamp(1 - ($volume.FreeBytes / $volume.TotalBytes), 0.0, 1.0)
+            $filled = [int][Math]::Round($ratio * 20)
+            $bar = ('#' * $filled) + ('.' * (20 - $filled))
+            $label = "{0}  [{1}] {2:P0} used  {3} free / {4}  {5} {6}" -f
+                $volume.Path, $bar, $ratio, (Format-DedupIecSize $volume.FreeBytes), (Format-DedupIecSize $volume.TotalBytes), $volume.FileSystem, $volume.VolumeLabel
+            Write-Information $label -InformationAction Continue
+        }
+    } catch {
+        Write-Warning $_.Exception.Message
+    }
+}
+
+function Read-DedupScope {
+    param([string[]]$LocalPaths, [string]$DriveRemote)
+
+    $scope = @{}
+    if ($LocalPaths) { $scope.LocalPaths = $LocalPaths }
+    if ($DriveRemote) { $scope.DriveRemote = $DriveRemote }
+    if ($scope.Count) { return $scope }
+
+    $paths = [System.Collections.Generic.List[string]]::new()
+    do {
+        $path = ([string](Read-Host 'Local folder to scan (blank ends the list)')).Trim().Trim('"')
+        if ($path) { $paths.Add($path) }
+    } while ($path)
+    $remote = ([string](Read-Host 'Google Drive rclone remote (blank skips Drive)')).Trim()
+    if ($remote) { $scope.DriveRemote = $remote }
+    if ($paths.Count -or $remote) { $scope.LocalPaths = $paths.ToArray() }
+    if (-not $scope.Count) { throw 'Enter at least one local folder or a Drive remote.' }
+    $scope
+}
+
+function Show-DedupConsoleResult {
+    param([object]$Result, [string[]]$Property)
+
+    if ($null -eq $Result) { return }
+    if ($Property) { $Result = $Result | Select-Object -Property $Property }
+    Write-Information ($Result | Format-List | Out-String -Width 180) -InformationAction Continue
+}
+
+function Invoke-DedupConsoleMenu {
+    [CmdletBinding()]
+    param(
+        [switch]$Live,
+        [string]$StateDirectory = (Get-DedupStateDirectory),
+        [System.Collections.IDictionary]$Config,
+        [string]$OutputDir,
+        [string[]]$LocalPaths,
+        [string]$DriveRemote,
+        [switch]$ExportReport
+    )
+
+    $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory
+    if (-not $Config) { $Config = Get-DedupConfig -StateDirectory $StateDirectory }
+    $liveSession = [bool]($Live -and -not $WhatIfPreference)
+    $scan = $null
+    $scanOptions = @{
+        StateDirectory = $StateDirectory
+        OutputDir = $OutputDir
+        MinSizeMB = $Config.MinSizeMB
+        KeepPolicy = $Config.KeepPolicy
+        ProtectedPaths = $Config.ProtectedPaths
+        ExcludedExtensions = $Config.ExcludedExtensions
+        CustomCloudExclusions = $Config.CustomCloudExclusions
+        ExportReport = $ExportReport
+    }
+    while ($true) {
+        try {
+            $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $Config.CustomCloudExclusions)
+            Show-DedupConsoleDashboard -CloudRoots $cloudRoots -Live $liveSession
+            Write-Information '1 Storage audit | 2 Scan and review | 3 Auto-Pilot | 4 Folder migration' -InformationAction Continue
+            Write-Information '5 DriveFS cache | 6 Restore quarantine | l Toggle live mode | q Quit' -InformationAction Continue
+            $choice = ([string](Read-Host 'Select an action')).Trim()
+            switch ($choice) {
+                '1' {
+                    $audit = Invoke-StorageAudit -OutputDir $OutputDir -StateDirectory $StateDirectory -Config $Config
+                    Show-DedupConsoleResult -Result $audit -Property TextPath, JsonPath
+                }
+                '2' {
+                    $scope = Read-DedupScope -LocalPaths $LocalPaths -DriveRemote $DriveRemote
+                    $cacheToken = if ($liveSession) { Read-Host 'Type EXECUTE to save the scan and hash caches (blank previews)' }
+                    $persistScan = $cacheToken -ceq 'EXECUTE'
+                    $scan = Invoke-DedupScan @scanOptions @scope -Live:$persistScan -ExecutionToken $cacheToken
+                    Show-DedupConsoleResult -Result $scan.Statistics
+                    $reviewArgs = @{
+                        Scan = $scan
+                        Live = $liveSession
+                        StateDirectory = $StateDirectory
+                        LocalDeleteMode = $Config.LocalDeleteMode
+                        ProtectedPaths = $Config.ProtectedPaths
+                        CustomCloudExclusions = $Config.CustomCloudExclusions
+                    }
+                    $scan = Invoke-DedupInteractiveReview @reviewArgs
+                }
+                '3' {
+                    if (-not $scan) {
+                        $scope = Read-DedupScope -LocalPaths $LocalPaths -DriveRemote $DriveRemote
+                        $scan = Invoke-DedupScan @scanOptions @scope
+                        Show-DedupConsoleResult -Result $scan.Statistics
+                    }
+                    $strategies = 'HardlinkOnly', 'SmartQuarantine', 'SmartTrash', 'QuarantineOnly', 'TrashOnly', 'AuditOnly'
+                    Write-Information '1 HardlinkOnly | 2 SmartQuarantine | 3 SmartTrash | 4 QuarantineOnly | 5 TrashOnly | 6 AuditOnly' -InformationAction Continue
+                    $strategy = $strategies[(Get-DedupReviewIndex -Text (Read-Host 'Choose the Auto-Pilot strategy') -Count $strategies.Count)]
+                    $allowPeers = $false
+                    if ($strategy -in 'SmartQuarantine', 'QuarantineOnly') {
+                        $allowPeers = (Read-Host 'Type PEERS to include targets with all hardlink paths in scan scope (blank skips such targets)') -ceq 'PEERS'
+                    }
+                    $autoArgs = @{
+                        Scan = $scan
+                        AutoStrategy = $strategy
+                        OutputDir = $OutputDir
+                        StateDirectory = $StateDirectory
+                        KeepPolicy = $Config.KeepPolicy
+                        LocalDeleteMode = $Config.LocalDeleteMode
+                        ProtectedPaths = $Config.ProtectedPaths
+                        CustomCloudExclusions = $Config.CustomCloudExclusions
+                        AllowPeerRemoval = $allowPeers
+                    }
+                    $preview = Invoke-DedupAutoPilot @autoArgs
+                    Write-Information "Preflight plan $($preview.PlanPath) contains $($preview.Plan.Count) operations." -InformationAction Continue
+                    if ($liveSession -and $preview.Plan.Count) {
+                        $token = Read-Host 'Review the CSV. Type EXECUTE to apply the plan'
+                        $result = Invoke-DedupAutoPilot @autoArgs -Live -ExecutionToken $token
+                        if ($result.ScanSnapshotError) { Write-Warning "Scan snapshot could not be saved. $($result.ScanSnapshotError)" }
+                        Write-Information "Completed $($result.Results.Count) operations. Manifest $($result.WalPath)" -InformationAction Continue
+                    }
+                }
+                '4' {
+                    $source = ([string](Read-Host 'Source folder')).Trim().Trim('"')
+                    $destination = ([string](Read-Host 'Destination folder')).Trim().Trim('"')
+                    if (-not $source -or -not $destination) { throw 'Enter both folder paths.' }
+                    $migrationArgs = @{
+                        SourcePath = $source
+                        DestinationPath = $destination
+                        StateDirectory = $StateDirectory
+                        LocalDeleteMode = $Config.LocalDeleteMode
+                        ProtectedPaths = $Config.ProtectedPaths
+                        CustomCloudExclusions = $Config.CustomCloudExclusions
+                    }
+                    Show-DedupConsoleResult -Result (Invoke-SafeFolderMigration @migrationArgs)
+                    if ($liveSession) {
+                        $token = Read-Host 'Type MIGRATE to copy, verify and quarantine the source'
+                        if ($token -ceq 'MIGRATE') { $scan = $null }
+                        Show-DedupConsoleResult -Result (Invoke-SafeFolderMigration @migrationArgs -Live -ExecutionToken $token)
+                    }
+                }
+                '5' {
+                    $preview = Invoke-DriveFsCacheTool -StateDirectory $StateDirectory -Config $Config
+                    Write-Information "Found $($preview.Caches.Count) DriveFS caches." -InformationAction Continue
+                    Show-DedupConsoleResult -Result $preview.Caches
+                    foreach ($issue in $preview.Errors) { Write-Warning $issue }
+                    if ($liveSession -and $preview.Caches.Count) {
+                        Write-Warning 'Confirm Drive for desktop reports all files synced. Offline edits and unsynced uploads can reside in the cache.'
+                        $token = Read-Host 'Type PURGE to move the active caches to reversible quarantine'
+                        if ($token -ceq 'PURGE') { $scan = $null }
+                        Show-DedupConsoleResult -Result (Invoke-DriveFsCacheTool -StateDirectory $StateDirectory -Config $Config -Live -ExecutionToken $token)
+                    }
+                }
+                '6' {
+                    $manifests = @(Restore-DedupQuarantine -StateDirectory $StateDirectory -List)
+                    if (-not $manifests.Count) {
+                        Write-Information 'No quarantine manifests found.' -InformationAction Continue
+                        continue
+                    }
+                    for ($index = 0; $index -lt $manifests.Count; $index++) {
+                        Write-Information ("  {0}. {1}" -f ($index + 1), $manifests[$index].Name) -InformationAction Continue
+                    }
+                    $number = Read-Host 'Manifest number (blank returns to the menu)'
+                    if (-not $number) { continue }
+                    $manifest = $manifests[(Get-DedupReviewIndex -Text $number -Count $manifests.Count)]
+                    $restoreArgs = @{
+                        ManifestPath = $manifest.FullName
+                        StateDirectory = $StateDirectory
+                        CustomCloudExclusions = $Config.CustomCloudExclusions
+                    }
+                    $preview = @(Restore-DedupQuarantine @restoreArgs)
+                    Show-DedupConsoleResult -Result $preview
+                    if ($liveSession -and $preview.Count) {
+                        $operations = ([string](Read-Host 'Operation IDs to restore (comma-separated, blank restores all eligible items)')).Trim()
+                        if ($operations) { $restoreArgs.OperationId = @($operations -split '\s*,\s*' | ForEach-Object { [guid]$_ }) }
+                        $token = Read-Host 'Type RESTORE to execute'
+                        if ($token -ceq 'RESTORE') { $scan = $null }
+                        Show-DedupConsoleResult -Result (Restore-DedupQuarantine @restoreArgs -Live -ExecutionToken $token)
+                    }
+                }
+                'l' {
+                    if ($liveSession) {
+                        $liveSession = $false
+                    } elseif (-not $WhatIfPreference) {
+                        $liveSession = (Read-Host 'Type LIVE to enable live actions for this launch') -ceq 'LIVE'
+                    }
+                }
+                'q' { return }
+                '' { return }
+                default { Write-Information 'Choose a listed action.' -InformationAction Continue }
+            }
+        } catch {
+            Write-Warning $_.Exception.Message
+        }
+    }
+}
