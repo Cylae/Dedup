@@ -44,10 +44,13 @@ Supply a named direct Google Drive backend for `-DriveRemote`. A Drive-only scan
 | `-ProtectedPaths` | Give specified path trees priority and exclude them from automatic removal. Local protection follows all NTFS peer names. |
 | `-ExcludedExtensions` | Skip the final filename extension. Values are case-insensitive and accept an optional leading dot. |
 | `-CustomCloudExclusions` | Exclude additional local roots from storage traversal. |
-| `-ExportReport -OutputDir` | Save the scan result as JSON. The default directory is the Desktop. |
+| `-ExportReport -OutputDir` | Save the scan result. The default directory is the Desktop. |
+| `-ReportFormat Json\|Csv` | Choose JSON (default) or a CSV with one row per duplicate entry. Use with `-ExportReport`. |
 | `-StateDirectory` | Use a separate local directory for settings, caches, and manifests. |
 
-Dry-run scans can read existing hashes. An authorized live scan saves the hash cache and scan snapshot after the scan completes. For a direct module call, `Invoke-DedupScan` also accepts `-DriveTimeoutSeconds` and a .NET `CancellationToken`.
+Dry-run scans can read existing hashes. An authorized live scan saves the hash cache and scan snapshot after the scan completes. Use `-DriveTimeoutSeconds` to limit the recursive Google Drive listing in Scan or AutoPilot. The default is 3,600 seconds. Direct calls to `Invoke-DedupScan` also accept a .NET `CancellationToken`.
+
+The scan returns the generated file path in `ReportPath`. CSV includes each entry's group, source, path, byte size, last modification time, link count, survivor flag, and protection flag. A CSV for an empty scan contains the column headers. A path that starts like a spreadsheet formula is prefixed with an apostrophe in CSV. JSON keeps the exact paths.
 
 ## AutoPilot
 
@@ -66,7 +69,7 @@ $batch.WalPath
 
 AutoPilot builds the plan again before a live batch, so it uses the current scan and live verification. Review the live batch's CSV and journal when reconciling its results. The module command accepts `-Scan $scan` to plan from an in-memory scan. Live verification still checks each candidate. `-LocalDeleteMode RecycleBin` requests Shell recycling for eligible local targets. The default is `Quarantine`.
 
-Use `-IncludeEmpty -MinSizeMB 0` to include zero-byte files when AutoPilot runs its own scan.
+Use `-IncludeEmpty -MinSizeMB 0` to include zero-byte files when AutoPilot runs its own scan. Use `-ExportReport -ReportFormat Csv` to export that scan as CSV. The result gives the scan report as `ScanReportPath` and the separate preflight CSV as `PlanPath`.
 
 | Strategy | Plan |
 |---|---|

@@ -341,6 +341,7 @@ function Invoke-DedupAutoPilot {
     The plan reports logical bytes eligible for removal and identifies each candidate's peer count.
     AllowPeerRemoval permits quarantine of a complete set of in-scope hardlink peers.
     Use IncludeEmpty with MinSizeMB 0 to consider zero-byte files when AutoPilot runs its own scan.
+    Use ExportReport with ReportFormat Csv to export the scan report as CSV.
     .EXAMPLE
     Invoke-DedupAutoPilot -AutoStrategy HardlinkOnly -LocalPaths 'D:\Videos' -OutputDir 'C:\Reports'
     .EXAMPLE
@@ -364,7 +365,9 @@ function Invoke-DedupAutoPilot {
         [string]$StateDirectory = (Get-DedupStateDirectory),
         [switch]$AllowPeerRemoval,
         [switch]$Live,
-        [string]$ExecutionToken
+        [string]$ExecutionToken,
+        [ValidateRange(1, 86400)][int]$DriveTimeoutSeconds,
+        [ValidateSet('Json','Csv')][string]$ReportFormat
     )
 
     $config = Get-DedupConfig -StateDirectory $StateDirectory
@@ -372,6 +375,7 @@ function Invoke-DedupAutoPilot {
     if (-not $PSBoundParameters.ContainsKey('LocalDeleteMode')) { $LocalDeleteMode = $config.LocalDeleteMode }
     if (-not $PSBoundParameters.ContainsKey('ProtectedPaths')) { $ProtectedPaths = $config.ProtectedPaths }
     if (-not $PSBoundParameters.ContainsKey('CustomCloudExclusions')) { $CustomCloudExclusions = $config.CustomCloudExclusions }
+    $scanReportPath = $null
     if (-not $Scan) {
         $scanArgs = @{
             StateDirectory = $StateDirectory
@@ -379,10 +383,12 @@ function Invoke-DedupAutoPilot {
             ProtectedPaths = $ProtectedPaths
             CustomCloudExclusions = $CustomCloudExclusions
         }
-        foreach ($name in @('LocalPaths', 'DriveRemote', 'MinSizeMB', 'IncludeEmpty', 'ExcludedExtensions', 'ExportReport', 'OutputDir')) {
+        foreach ($name in @('LocalPaths', 'DriveRemote', 'DriveTimeoutSeconds', 'MinSizeMB', 'IncludeEmpty',
+                'ExcludedExtensions', 'ExportReport', 'ReportFormat', 'OutputDir')) {
             if ($PSBoundParameters.ContainsKey($name)) { $scanArgs[$name] = $PSBoundParameters[$name] }
         }
         $Scan = Invoke-DedupScan @scanArgs
+        $scanReportPath = $Scan.ReportPath
     }
     $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
     $ProtectedPaths = @(Resolve-DedupProtectedPath -ProtectedPaths $ProtectedPaths -CloudRoots $cloudRoots)
@@ -408,5 +414,8 @@ function Invoke-DedupAutoPilot {
         PersistScan = $true
     }
     $result = Invoke-DedupActionBatch @batch
-    $result | Add-Member -NotePropertyName PlanPath -NotePropertyValue $planPath -PassThru
+    $result | Add-Member -NotePropertyMembers ([ordered]@{
+        PlanPath = $planPath
+        ScanReportPath = $scanReportPath
+    }) -PassThru
 }

@@ -104,6 +104,7 @@ function Restore-DedupQuarantine {
     .DESCRIPTION
     With a manifest path, preview verifies bytes and reports destination collisions.
     Live restoration requires the exact RESTORE token. OperationId limits restoration to selected entries.
+    RestorePath takes a single operation ID and restores a staged local file to a vacant path on the same volume.
     .EXAMPLE
     Restore-DedupQuarantine -List
     .EXAMPLE
@@ -117,9 +118,14 @@ function Restore-DedupQuarantine {
         [string[]]$CustomCloudExclusions,
         [switch]$List,
         [switch]$Live,
-        [string]$ExecutionToken
+        [string]$ExecutionToken,
+        [ValidateNotNullOrEmpty()][string]$RestorePath
     )
 
+    $alternate = $PSBoundParameters.ContainsKey('RestorePath')
+    if ($alternate -and ($List -or !$ManifestPath -or !$OperationId -or $OperationId.Count -ne 1 -or $OperationId[0] -eq [guid]::Empty)) {
+        throw 'RestorePath requires a manifest and one nonempty OperationId.'
+    }
     if (-not $PSBoundParameters.ContainsKey('CustomCloudExclusions')) {
         $CustomCloudExclusions = (Get-DedupConfig -StateDirectory $StateDirectory).CustomCloudExclusions
     }
@@ -128,7 +134,10 @@ function Restore-DedupQuarantine {
     $execute = !$WhatIfPreference -and (Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken RESTORE)
     $ManifestPath = Resolve-DedupLocalSafePath -Path $ManifestPath -CloudRoots $cloudRoots
     if (-not $ManifestPath) { throw 'SAFETY_ABORT: The recovery manifest is missing or unsafe.' }
-    if ($execute) { $execute = $PSCmdlet.ShouldProcess($ManifestPath, 'Restore verified quarantine entries') }
+    if ($execute) {
+        $confirmationTarget = if ($alternate) { $RestorePath } else { $ManifestPath }
+        $execute = $PSCmdlet.ShouldProcess($confirmationTarget, 'Restore verified quarantine entries')
+    }
     $gate = if ($execute) { Enter-DedupMutation }
     try {
     $records = @(Read-DedupWal -Path $ManifestPath)
@@ -139,29 +148,44 @@ function Restore-DedupQuarantine {
         $_.Phase -eq 'INTENT' -and $_.Action -in @('QuarantineLocal', 'MigrateFolder', 'PurgeDriveFsCache', 'HardlinkLocal') -and
         (-not $OperationId -or [guid]$_.OperationId -in $OperationId)
     })
+    if ($alternate -and ($intents.Count -ne 1 -or $intents[0].Action -notin 'QuarantineLocal','HardlinkLocal' -or
+            ($intents[0].Action -eq 'HardlinkLocal' -and $latest[$intents[0].OperationId] -eq 'COMMITTED'))) {
+        throw 'RestorePath requires an operation for a quarantined local file or an interrupted hardlink replacement.'
+    }
     [array]::Reverse($intents)
     foreach ($intent in $intents) {
         $status = 'Ready'
         $reason = $null
         $source = [string]$intent.SourcePath
+        $destination = if ($alternate) { $RestorePath } else { $source }
         $isHardlink = $intent.Action -eq 'HardlinkLocal'
         $phase = $latest[$intent.OperationId]
         if ($isHardlink -and $phase -eq 'COMMITTED') { continue }
         $quarantine = if ($isHardlink) { [string]$intent.BackupPath } else { [string]$intent.QuarantinePath }
         $isDirectory = $intent.Action -in @('MigrateFolder', 'PurgeDriveFsCache')
         try {
+            # An alternate restore only uses the original path to verify the journal layout.
+            if ($alternate -and $source) { $source = Normalize-DedupPath -Path $source }
             if (-not $source -or -not $quarantine -or
-                -not (Test-DedupLocalPath -Path $source -CloudRoots $cloudRoots -AllowMissing) -or
+                (!$alternate -and -not (Test-DedupLocalPath -Path $source -CloudRoots $cloudRoots -AllowMissing)) -or
                 -not (Test-DedupLocalPath -Path $quarantine -CloudRoots $cloudRoots -AllowMissing)) {
                 throw 'Unsafe original or quarantine path.'
+            }
+            if ($alternate) {
+                $destination = Resolve-DedupLocalSafePath -Path $RestorePath -CloudRoots $cloudRoots -AllowMissing
+                $volume = [IO.Path]::GetPathRoot($quarantine)
+                if (!$destination -or [IO.Path]::GetPathRoot($destination) -ne $volume -or
+                    (Test-DedupPathPrefix -Path $destination -Prefix ([IO.Path]::Combine($volume, '_DedupMaster_Quarantine')))) {
+                    throw 'RestorePath must be a safe path on the same volume outside quarantine.'
+                }
             }
             if (-not (Test-DedupOccupiedPath -Path $quarantine)) {
                 $status = 'Unavailable'
                 $reason = 'The quarantine entry is absent.'
             }
-            elseif (Test-DedupOccupiedPath -Path $source) {
+            elseif (Test-DedupOccupiedPath -Path $destination) {
                 $status = 'Collision'
-                $reason = 'The original path already exists.'
+                $reason = if ($alternate) { 'The destination path already exists.' } else { 'The original path already exists.' }
             }
             else {
                 if ($isHardlink) {
@@ -205,16 +229,17 @@ function Restore-DedupQuarantine {
                         OriginalManifest = $ManifestPath
                         Action = 'RestoreQuarantine'
                         SourcePath = $quarantine
-                        TargetPath = $source
+                        TargetPath = $destination
                         QuarantinePath = $quarantine
                         SizeBytes = $intent.SizeBytes
                         SHA256 = if ($isDirectory) { $intent.TreeSha256 } else { $intent.SHA256 }
                     }
+                    if ($alternate) { $restore.OriginalPath = $source }
                     Invoke-DedupJournaledOperation -Wal $wal -Record $restore -Operation {
-                        New-DedupSafeDirectory -Path ([IO.Path]::GetDirectoryName($source)) -CloudRoots $cloudRoots
-                        if (-not (Test-DedupLocalPath -Path $source -CloudRoots $cloudRoots -AllowMissing) -or
-                            (Test-DedupOccupiedPath -Path $source)) {
-                            throw 'SAFETY_ABORT: The original path changed before restoration.'
+                        New-DedupSafeDirectory -Path ([IO.Path]::GetDirectoryName($destination)) -CloudRoots $cloudRoots
+                        if (-not (Test-DedupLocalPath -Path $destination -CloudRoots $cloudRoots -AllowMissing) -or
+                            (Test-DedupOccupiedPath -Path $destination)) {
+                            throw 'SAFETY_ABORT: The destination path changed before restoration.'
                         }
                         if ($isDirectory) {
                             if ($intent.Action -eq 'PurgeDriveFsCache' -and (Test-DedupDriveFsRunning)) {
@@ -233,7 +258,7 @@ function Restore-DedupQuarantine {
                             }
                         }
                         else {
-                            [DedupMaster.Native.DedupNativeV3]::MoveVerifiedFile($quarantine, $source, $intent.SHA256, $hash.Identity.InodeKey)
+                            [DedupMaster.Native.DedupNativeV3]::MoveVerifiedFile($quarantine, $destination, $intent.SHA256, $hash.Identity.InodeKey)
                         }
                     }
                     $status = 'Restored'
@@ -244,7 +269,7 @@ function Restore-DedupQuarantine {
             $status = 'Rejected'
             $reason = $_.Exception.Message
         }
-        [pscustomobject]@{
+        $result = [ordered]@{
             OperationId = $intent.OperationId
             OriginalPhase = $latest[$intent.OperationId]
             SourcePath = $source
@@ -253,6 +278,8 @@ function Restore-DedupQuarantine {
             Reason = $reason
             WalPath = if ($wal) { $wal.Path }
         }
+        if ($alternate) { $result.DestinationPath = $destination }
+        [pscustomobject]$result
     }
     } finally {
         if ($gate) { $gate.ReleaseMutex(); $gate.Dispose() }

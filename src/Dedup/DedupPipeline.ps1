@@ -94,6 +94,52 @@ function Get-DedupChecksumGroup {
     }
 }
 
+function Write-DedupScanCsv {
+    param([string]$Path, [object[]]$Groups, [string[]]$CloudRoots)
+
+    New-DedupSafeDirectory -Path ([IO.Path]::GetDirectoryName($Path)) -CloudRoots $CloudRoots
+    if (!(Test-DedupLocalPath -Path $Path -CloudRoots $CloudRoots -AllowMissing)) {
+        throw "SAFETY_ABORT: Unsafe CSV output path: $Path"
+    }
+
+    $full = [DedupMaster.Native.DedupNativeV3]::LongPath($Path)
+    $temporary = "$full.$([guid]::NewGuid().ToString('N')).tmp"
+    $created = $false
+    try {
+        $stream = [IO.FileStream]::new($temporary, 'CreateNew', 'Write', 'None', 65536, 'WriteThrough')
+        $created = $true
+        try {
+            $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($true, $true), 65536, $true)
+            try {
+                $writer.WriteLine('GroupId,Kind,Source,Path,SizeBytes,ModifiedUtc,LinkCount,IsSurvivor,IsProtected')
+                $Groups | ForEach-Object {
+                    $group = $_
+                    foreach ($entry in $group.Entries) {
+                        $displayPath = [string]$entry.FullPath
+                        if ($displayPath -match '^[\t\r\n]|^\s*[=+@-]') { $displayPath = "'$displayPath" }
+                        [pscustomobject]@{
+                            GroupId = $group.Id
+                            Kind = $group.Kind
+                            Source = $entry.Source
+                            Path = $displayPath
+                            SizeBytes = $entry.SizeBytes
+                            ModifiedUtc = $entry.ModifiedUtc
+                            LinkCount = $entry.LinkCount
+                            IsSurvivor = $entry -eq $group.Survivor
+                            IsProtected = $entry.IsProtected
+                        }
+                    }
+                } | ConvertTo-Csv -NoTypeInformation | Select-Object -Skip 1 | ForEach-Object { $writer.WriteLine($_) }
+                $writer.Flush()
+                $stream.Flush($true)
+            } finally { $writer.Dispose() }
+        } finally { $stream.Dispose() }
+        [IO.File]::Move($temporary, $full)
+    } finally {
+        if ($created -and [IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
 function Invoke-DedupScan {
     <#
     .SYNOPSIS
@@ -102,6 +148,7 @@ function Invoke-DedupScan {
     Scans safe local paths and Google Drive metadata, and returns duplicate groups with hardlink peers and survivor choices.
     RecoverableBytes is the logical byte total for eligible fully removable copies before accounting for retention and allocation.
     The default scan reads existing scan state. Use Live and the exact EXECUTE token to persist new scan state.
+    ExportReport writes JSON by default. Choose ReportFormat Csv for a row per duplicate entry.
     .EXAMPLE
     Invoke-DedupScan -LocalPaths 'D:\Archives', 'E:\Backup' -DriveRemote 'gdrive:Archives' -MinSizeMB 1
     #>
@@ -121,7 +168,8 @@ function Invoke-DedupScan {
         [string] $ExecutionToken,
         [string] $StateDirectory,
         [ValidateRange(1, 86400)] [int] $DriveTimeoutSeconds = 3600,
-        [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
+        [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None,
+        [ValidateSet('Json', 'Csv')] [string] $ReportFormat = 'Json'
     )
 
     $CancellationToken.ThrowIfCancellationRequested()
@@ -261,12 +309,16 @@ function Invoke-DedupScan {
     }
     if ($ExportReport) {
         $directory = Resolve-DedupOutputDirectory -OutputDir $OutputDir -CloudRoots $cloudRoots
-        $reportPath = [System.IO.Path]::Combine($directory, "Dedup_Scan_$(Get-DedupTimestamp).json")
+        $reportPath = [IO.Path]::Combine($directory, "Dedup_Scan_$(Get-DedupTimestamp).$($ReportFormat.ToLowerInvariant())")
         if ($PSCmdlet.ShouldProcess($reportPath, 'Export the scan report')) {
             # Once state publication starts, allow all approved outputs to finish.
             if ($scan.DryRun) { $CancellationToken.ThrowIfCancellationRequested() }
             $scan.ReportPath = $reportPath
-            Write-DedupJsonAtomic -Path $reportPath -Value $scan
+            if ($ReportFormat -eq 'Csv') {
+                Write-DedupScanCsv -Path $reportPath -Groups $groups -CloudRoots $cloudRoots
+            } else {
+                Write-DedupJsonAtomic -Path $reportPath -Value $scan
+            }
         }
     }
     return $scan

@@ -32,7 +32,10 @@ function Invoke-DedupMaster {
         [Alias('DestinationPath')][string]$Destination,
         [Alias('Manifest')][string]$ManifestPath,
         [Alias('OperationIds')][guid[]]$OperationId,
-        [string]$CacheRoot
+        [string]$CacheRoot,
+        [ValidateNotNullOrEmpty()][string]$RestorePath,
+        [ValidateRange(1, 86400)][int]$DriveTimeoutSeconds,
+        [ValidateSet('Json','Csv')][string]$ReportFormat
     )
 
     $previousInputEncoding = [Console]::InputEncoding

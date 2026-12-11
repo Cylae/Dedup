@@ -62,11 +62,21 @@ For selective recovery, add `-OperationId` with one or more GUIDs from the previ
 | Preview status | Meaning |
 |---|---|
 | `Ready` | The staged data matches the record and the original path is available. |
-| `Collision` | The original path is occupied. Inspect that path and re-run the preview after resolving the collision. |
+| `Collision` | The restore destination is occupied. Resolve the collision or choose an alternate path for a staged local file. |
 | `Unavailable` | The staging file is absent. Check whether it was already restored, recycled, or moved manually. |
 | `Rejected` | A path, checksum, directory identity, or journal record failed verification. Read the `Reason` field. |
 
 The restore engine reads committed and interrupted intents and records its own actions in a new manifest. It uses a no-overwrite rename. Keep the original manifests and staged data together until recovery is complete.
+
+Use `-RestorePath` with a single `-OperationId` to recover a quarantined local file or an interrupted hardlink backup while preserving the occupant at the original path. Choose a vacant path on the same volume outside the quarantine tree. The preview reports the original path in `SourcePath` and the alternate location in `DestinationPath`.
+
+```powershell
+$operation = ($preview | Where-Object Status -EQ Collision | Select-Object -First 1).OperationId
+$alternate = 'D:\Recovered\report.pdf'
+.\DedupMaster.ps1 -Mode Restore -ManifestPath $manifest -OperationId $operation -RestorePath $alternate
+.\DedupMaster.ps1 -Mode Restore -ManifestPath $manifest -OperationId $operation -RestorePath $alternate `
+    -Live -ExecutionToken RESTORE
+```
 
 ## Verified folder migration
 

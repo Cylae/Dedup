@@ -235,15 +235,64 @@ Describe 'Guarded duplicate actions on NTFS' {
         }
     }
 
-    It 'recovers an interrupted hardlink swap from its verified sibling backup' {
+    It 'restores one staged file to an alternate path without touching its occupied original' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $state = Join-Path $fixture.Directory 'state'
+        $batch = Invoke-DedupAutoPilot -AutoStrategy QuarantineOnly -LocalPaths $fixture.Directory -MinSizeMB 0 `
+            -StateDirectory $state -OutputDir $TestDrive -Live -ExecutionToken EXECUTE
+        $record = $batch.Results[0]
+        [IO.File]::WriteAllText($record.SourcePath, 'new file at the original path', $script:utf8)
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        $options = @{ Mode = 'Restore'; StateDirectory = $state; ManifestPath = $batch.WalPath; OperationId = $record.OperationId }
+        $destination = Join-Path $fixture.Directory 'recovered/duplicate.bin'
+        $parent = Split-Path -Parent $destination
+
+        { Restore-DedupQuarantine -ManifestPath $batch.WalPath -StateDirectory $state -RestorePath $destination } |
+            Should -Throw '*requires a manifest and one nonempty OperationId*'
+        (& $launcher @options).Status | Should -Be 'Collision'
+        $unsafe = & $launcher @options -RestorePath $record.QuarantinePath
+        $unsafe.Status | Should -Be 'Rejected'
+        $unsafe.Reason | Should -Match 'outside quarantine'
+        $preview = & $launcher @options -RestorePath $destination -Live -WhatIf
+        $preview.Status | Should -Be 'Ready'
+        $preview.SourcePath | Should -BeExactly $record.SourcePath
+        $preview.DestinationPath | Should -BeExactly $destination
+        $parent | Should -Not -Exist
+        $record.QuarantinePath | Should -Exist
+
+        [void][IO.Directory]::CreateDirectory($parent)
+        [IO.File]::WriteAllText($destination, 'occupied alternate', $script:utf8)
+        (& $launcher @options -RestorePath $destination -Live -ExecutionToken RESTORE).Status | Should -Be 'Collision'
+        [IO.File]::ReadAllText($destination, $script:utf8) | Should -BeExactly 'occupied alternate'
+        [IO.File]::Delete($destination)
+
+        $restored = & $launcher @options -RestorePath $destination -Live -ExecutionToken RESTORE
+        $restored.Status | Should -Be 'Restored'
+        [IO.File]::ReadAllText($destination, $script:utf8) | Should -BeExactly 'content checksum proof'
+        [IO.File]::ReadAllText($record.SourcePath, $script:utf8) | Should -BeExactly 'new file at the original path'
+        $record.QuarantinePath | Should -Not -Exist
+        $journal = @(Get-Content -LiteralPath $restored.WalPath | ConvertFrom-Json)
+        ($journal.Phase -join ',') | Should -BeExactly 'INTENT,COMMITTED'
+        $journal[1].OriginalOperationId | Should -BeExactly $record.OperationId
+        $journal[1].OriginalPath | Should -BeExactly $record.SourcePath
+        $journal[1].TargetPath | Should -BeExactly $destination
+    }
+
+    It 'recovers an interrupted hardlink swap from its verified sibling backup to <Location>' -TestCases @(
+        @{ Location = 'its original path'; UseAlternate = $false }
+        @{ Location = 'an alternate path'; UseAlternate = $true }
+    ) {
         $fixture = New-DuplicateFixture -Root $TestDrive
         $source = $fixture.Files[0]
         $backup = "$source.dedup_bak_$([guid]::NewGuid().ToString('N'))"
+        $operation = [guid]::NewGuid()
         $evidence = [DedupMaster.Native.DedupNativeV3]::HashFile($source, $false)
-        $wal = InModuleScope DedupMasterPro -Parameters @{ State = $TestDrive; Target = $source; Backup = $backup; Evidence = $evidence } {
+        $wal = InModuleScope DedupMasterPro -Parameters @{
+            State = $TestDrive; Target = $source; Backup = $backup; Evidence = $evidence; Operation = $operation
+        } {
             $journal = New-DedupWal -StateDirectory $State
             Add-DedupWalRecord -Path $journal.Path -Record ([ordered]@{
-                OperationId = [guid]::NewGuid().ToString(); Action = 'HardlinkLocal'; Phase = 'INTENT'
+                OperationId = $Operation.ToString(); Action = 'HardlinkLocal'; Phase = 'INTENT'
                 SourcePath = $Target; BackupPath = $Backup; SizeBytes = $Evidence.Identity.SizeBytes
                 SHA256 = $Evidence.SHA256; InodeKey = $Evidence.Identity.InodeKey
             })
@@ -252,10 +301,25 @@ Describe 'Guarded duplicate actions on NTFS' {
         }
         $source | Should -Not -Exist
         $backup | Should -Exist
-        (Restore-DedupQuarantine -ManifestPath $wal.Path -StateDirectory $TestDrive -Live -ExecutionToken RESTORE).Status |
-            Should -Be 'Restored'
-        [DedupMaster.Native.DedupNativeV3]::GetIdentity($source).InodeKey | Should -BeExactly $evidence.Identity.InodeKey
-        $backup | Should -Not -Exist
+        $options = @{ ManifestPath = $wal.Path; StateDirectory = $TestDrive; Live = $true; ExecutionToken = 'RESTORE' }
+        $restoredPath = $source
+        $junctionTarget = $null
+        if ($UseAlternate) {
+            $restoredPath = Join-Path $fixture.Directory 'recovered-backup.bin'
+            $options.RestorePath = $restoredPath
+            $options.OperationId = $operation
+            $junctionTarget = Join-Path $fixture.Directory 'junction-target'
+            [void][IO.Directory]::CreateDirectory($junctionTarget)
+            [void](New-Item -ItemType Junction -Path $source -Target $junctionTarget)
+        }
+        try {
+            (Restore-DedupQuarantine @options).Status | Should -Be 'Restored'
+            [DedupMaster.Native.DedupNativeV3]::GetIdentity($restoredPath).InodeKey | Should -BeExactly $evidence.Identity.InodeKey
+            if ($UseAlternate) { (Get-Item -LiteralPath $source).LinkType | Should -BeExactly 'Junction' }
+            $backup | Should -Not -Exist
+        } finally {
+            if ($junctionTarget) { [IO.Directory]::Delete($source) }
+        }
     }
 }
 

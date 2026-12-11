@@ -120,6 +120,54 @@ Describe 'NTFS inventory and content grouping' {
         $scan.Groups.Count | Should -Be 0
     }
 
+    It 'exports one CSV row per duplicate entry and keeps JSON as the default' {
+        $left = Join-Path $script:scanData "caf$([char]0xE9), 2026.bin"
+        $right = Join-Path $script:scanData 'copy.bin'
+        [IO.File]::WriteAllText($left, 'same')
+        [IO.File]::WriteAllText($right, 'same')
+        $reports = Join-Path $script:scanRoot 'report'
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        $options = @{
+            LocalPaths = $script:scanData; MinSizeMB = 0; StateDirectory = $script:scanState
+            ProtectedPaths = @($left); ExportReport = $true; OutputDir = $reports
+        }
+
+        $scan = & $launcher -Mode Scan @options -ReportFormat Csv
+        $scan.ReportPath | Should -Match '\.csv$'
+        $rows = @(Import-Csv -LiteralPath $scan.ReportPath)
+        $rows.Count | Should -Be 2
+        ($rows | Where-Object IsSurvivor -EQ 'True').Path | Should -BeExactly $left
+        ($rows | Where-Object IsProtected -EQ 'True').Path | Should -BeExactly $left
+        ($rows | Where-Object IsSurvivor -EQ 'False').Path | Should -BeExactly $right
+        $rows[0].GroupId | Should -BeExactly $scan.Groups[0].Id
+        $rows[0].SizeBytes | Should -Be '4'
+        $rows[0].LinkCount | Should -Be '1'
+        $rows[0].Source | Should -Be 'Local'
+
+        $default = Invoke-DedupScan @options
+        $default.ReportPath | Should -Match '\.json$'
+        $document = Get-Content -LiteralPath $default.ReportPath -Raw | ConvertFrom-Json
+        $document.SchemaVersion | Should -Be 3
+        $document.Groups[0].Survivor.FullPath | Should -BeExactly $left
+    }
+
+    It 'exports just CSV headers for an empty scan and skips CSV writes under WhatIf' {
+        $reports = Join-Path $script:scanRoot 'report'
+        $options = @{
+            LocalPaths = $script:scanData; StateDirectory = $script:scanState
+            ExportReport = $true; OutputDir = $reports; ReportFormat = 'Csv'
+        }
+        $preview = Invoke-DedupScan @options -WhatIf
+        $preview.ReportPath | Should -BeNullOrEmpty
+        $reports | Should -Not -Exist
+
+        $scan = Invoke-DedupScan @options
+        @(Get-Content -LiteralPath $scan.ReportPath).Count | Should -Be 1
+        Get-Content -LiteralPath $scan.ReportPath |
+            Should -BeExactly 'GroupId,Kind,Source,Path,SizeBytes,ModifiedUtc,LinkCount,IsSurvivor,IsProtected'
+        @(Import-Csv -LiteralPath $scan.ReportPath).Count | Should -Be 0
+    }
+
     It 'leaves state and reports unwritten when WhatIf is requested' {
         $reportDirectory = Join-Path $script:scanRoot 'report'
         $result = Invoke-DedupScan -LocalPaths $script:scanData -MinSizeMB 0 -StateDirectory $script:scanState `
@@ -227,6 +275,24 @@ Describe 'Google Drive zero-download transport' {
         $calls[1] -split "`t" | Should -Contain '--tpslimit'
         $calls[1] -split "`t" | Should -Contain '--low-level-retries'
         $calls[1] -split "`t" | Should -Contain '--retries'
+        (Join-Path $script:driveFixture 'state') | Should -Not -Exist
+    }
+
+    It 'forwards the CSV format through AutoPilot and guards spreadsheet-like Drive paths' {
+        [IO.File]::WriteAllText((Join-Path $script:driveFixture 'remotes.json'),
+            '[{"name":"@cloudfixture","type":"drive","source":"file"}]')
+        $reports = Join-Path $script:driveFixture 'reports'
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        $preview = & $launcher -AutoMode -AutoStrategy AuditOnly -DriveRemote '@cloudfixture:' -MinSizeMB 0 `
+            -StateDirectory (Join-Path $script:driveFixture 'state') -ExportReport -ReportFormat Csv -OutputDir $reports
+
+        $preview.DryRun | Should -BeTrue
+        $preview.PlanPath | Should -Exist
+        $preview.ScanReportPath | Should -Match 'Dedup_Scan_.*\.csv$'
+        $rows = @(Import-Csv -LiteralPath $preview.ScanReportPath)
+        $rows.Count | Should -Be 2
+        $rows.Path | Should -Contain "'@cloudfixture:strong file.txt"
+        $rows.Path | Should -Contain "'@cloudfixture:weak.txt"
         (Join-Path $script:driveFixture 'state') | Should -Not -Exist
     }
 
@@ -364,6 +430,10 @@ Describe 'Google Drive zero-download transport' {
             Should -Throw '*exit code 5*429*'
         $env:DEDUP_TEST_RCLONE_MODE = 'timeout'
         { Invoke-DedupScan -DriveRemote 'cloudfixture:' -MinSizeMB 0 -StateDirectory $script:driveFixture -DriveTimeoutSeconds 1 } |
-            Should -Throw '*timed out*'
+            Should -Throw '*timed out after 1 seconds*'
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        $scope = @{ DriveRemote = 'cloudfixture:'; StateDirectory = $script:driveFixture; DriveTimeoutSeconds = 1 }
+        { & $launcher -Mode Scan @scope } | Should -Throw '*timed out after 1 seconds*'
+        { & $launcher -AutoMode @scope -WhatIf } | Should -Throw '*timed out after 1 seconds*'
     }
 }
