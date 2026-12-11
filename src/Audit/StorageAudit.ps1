@@ -412,10 +412,11 @@ function Invoke-StorageAudit {
     Reads Windows storage topology, hardware telemetry, volume services,
     DriveFS cache sizes, and the first level of fixed local drives. The
     reports are written to the Desktop unless an output folder is supplied.
+    WhatIf returns the collected snapshot without writing report files.
     .EXAMPLE
     Invoke-StorageAudit -OutputDir C:\Reports
     #>
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [string]$OutputDir,
         [string]$StateDirectory = (Get-DedupStateDirectory),
@@ -424,7 +425,11 @@ function Invoke-StorageAudit {
 
     if (-not $Config) { $Config = Get-DedupConfig -StateDirectory $StateDirectory }
     $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $Config.CustomCloudExclusions)
-    $outputPath = Resolve-DedupOutputDirectory -OutputDir $OutputDir -CloudRoots $cloudRoots
+    $reportTarget = if ($OutputDir) { $OutputDir } else { 'the Desktop' }
+    $exportReports = $PSCmdlet.ShouldProcess($reportTarget, 'Export text and JSON storage audit reports')
+    if ($exportReports) {
+        $outputPath = Resolve-DedupOutputDirectory -OutputDir $OutputDir -CloudRoots $cloudRoots
+    }
     $system = Get-DedupAuditSystemContext
     $topology = Get-DedupStorageTopology -CloudRoots $cloudRoots
     $bitLocker = if ($system.IsAdmin) {
@@ -463,6 +468,10 @@ function Invoke-StorageAudit {
         }
         Overhead = Get-DedupAuditOverhead -IsAdmin $system.IsAdmin -CloudRoots $cloudRoots
         Level1Roots = @(Get-DedupAuditRootListing -Volumes $topology.Drives -CloudRoots $cloudRoots)
+    }
+
+    if (!$exportReports) {
+        return [pscustomobject]@{ TextPath = $null; JsonPath = $null; Snapshot = $snapshot }
     }
 
     $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ')

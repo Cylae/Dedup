@@ -26,20 +26,23 @@ function Invoke-DedupHashWork {
     foreach ($entry in $Entries) {
         $CancellationToken.ThrowIfCancellationRequested()
         if (-not $Quick -and $entry.SHA256 -and $entry.MD5) { continue }
-        $cacheKey = '{0}|{1}|{2}|{3}|{4}' -f $entry.FullPath.ToUpperInvariant(), $entry.SizeBytes,
-            $entry.LastWriteTimeUtcTicks, $entry.VolumeRoot, $entry.InodeKey
-        $cached = $Cache[$cacheKey]
-        if ($cached -is [System.Collections.IDictionary]) {
-            if ($Quick -and $cached['QuickHash'] -match '^[0-9a-f]{64}$') {
-                $entry.QuickHash = $cached['QuickHash']
-                $Statistics.QuickCacheHits++
-                continue
-            }
-            if (-not $Quick -and $cached['SHA256'] -match '^[0-9a-f]{64}$' -and $cached['MD5'] -match '^[0-9a-f]{32}$') {
-                $entry.SHA256 = $cached['SHA256']
-                $entry.MD5 = $cached['MD5']
-                $Statistics.FullCacheHits++
-                continue
+        $cacheKey = $null
+        if ($entry.ChangeTime -gt 0) {
+            $cacheKey = '{0}|{1}|{2}|{3}|{4}|{5}' -f $entry.FullPath.ToUpperInvariant(), $entry.SizeBytes,
+                $entry.LastWriteTimeUtcTicks, $entry.VolumeRoot, $entry.InodeKey, $entry.ChangeTime
+            $cached = $Cache[$cacheKey]
+            if ($cached -is [System.Collections.IDictionary]) {
+                if ($Quick -and $cached['QuickHash'] -match '^[0-9a-f]{64}$') {
+                    $entry.QuickHash = $cached['QuickHash']
+                    $Statistics.QuickCacheHits++
+                    continue
+                }
+                if (-not $Quick -and $cached['SHA256'] -match '^[0-9a-f]{64}$' -and $cached['MD5'] -match '^[0-9a-f]{32}$') {
+                    $entry.SHA256 = $cached['SHA256']
+                    $entry.MD5 = $cached['MD5']
+                    $Statistics.FullCacheHits++
+                    continue
+                }
             }
         }
         $root = [System.IO.Path]::GetPathRoot($entry.FullPath)
@@ -74,8 +77,7 @@ function Invoke-DedupHashWork {
         param($LiteralFile, $QuickHash, $Token)
         Set-StrictMode -Version Latest
         $ErrorActionPreference = 'Stop'
-        $Token.ThrowIfCancellationRequested()
-        [DedupMaster.Native.DedupNativeV3]::HashFile($LiteralFile, $QuickHash)
+        [DedupMaster.Native.DedupNativeV3]::HashFile($LiteralFile, $QuickHash, $Token)
     }
     try {
         $pool.Open()
@@ -83,6 +85,7 @@ function Invoke-DedupHashWork {
             $CancellationToken.ThrowIfCancellationRequested()
             foreach ($queue in $queues.Values) {
                 while ($queue.Active -lt $queue.Threshold -and $queue.Pending.Count -gt 0 -and $active.Count -lt $capacity) {
+                    $CancellationToken.ThrowIfCancellationRequested()
                     $job = $queue.Pending.Dequeue()
                     $remaining--
                     if (-not (Test-DedupLocalPath -Path $job.Entry.FullPath -CloudRoots $CloudRoots)) {
@@ -115,12 +118,13 @@ function Invoke-DedupHashWork {
                 $output = $work.Worker.EndInvoke($work.Pending)
                 if ($output.Count -ne 1) { throw 'Hash worker did not return one file result.' }
                 $digest = $output[0]
+                $changeTimeDrift = $entry.ChangeTime -gt 0 -and $digest.Identity.ChangeTime -gt 0 -and
+                    $digest.Identity.ChangeTime -ne $entry.ChangeTime
                 if ($digest.Identity.InodeKey -ne $entry.InodeKey -or $digest.Identity.VolumeRoot -ne $entry.VolumeRoot -or
-                    $digest.Identity.SizeBytes -ne $entry.SizeBytes -or $digest.Identity.LastWriteTimeUtcTicks -ne $entry.LastWriteTimeUtcTicks) {
-                    throw 'File identity, length, or write time changed during scanning.'
+                    $digest.Identity.SizeBytes -ne $entry.SizeBytes -or
+                    $digest.Identity.LastWriteTimeUtcTicks -ne $entry.LastWriteTimeUtcTicks -or $changeTimeDrift) {
+                    throw 'File identity, length, or timestamps changed during scanning.'
                 }
-                $cacheKey = $work.Job.CacheKey
-                $cached = $Cache[$cacheKey]
                 if ($Quick) {
                     $entry.QuickHash = $digest.QuickHash
                     $Statistics.QuickHashes++
@@ -130,13 +134,18 @@ function Invoke-DedupHashWork {
                     $entry.MD5 = $digest.MD5
                     $Statistics.FullHashes++
                 }
-                $Cache[$cacheKey] = @{
-                    QuickHash = if ($Quick) { $entry.QuickHash } elseif ($cached) { $cached['QuickHash'] } else { '' }
-                    SHA256 = if ($entry.SHA256) { $entry.SHA256 } elseif ($cached) { $cached['SHA256'] } else { '' }
-                    MD5 = if ($entry.MD5) { $entry.MD5 } elseif ($cached) { $cached['MD5'] } else { '' }
-                    CachedAtUtc = [DateTime]::UtcNow.ToString('O')
+                $cacheKey = $work.Job.CacheKey
+                if ($cacheKey -and $digest.Identity.ChangeTime -gt 0) {
+                    $cached = $Cache[$cacheKey]
+                    $Cache[$cacheKey] = @{
+                        QuickHash = if ($Quick) { $entry.QuickHash } elseif ($cached) { $cached['QuickHash'] } else { '' }
+                        SHA256 = if ($entry.SHA256) { $entry.SHA256 } elseif ($cached) { $cached['SHA256'] } else { '' }
+                        MD5 = if ($entry.MD5) { $entry.MD5 } elseif ($cached) { $cached['MD5'] } else { '' }
+                        CachedAtUtc = [DateTime]::UtcNow.ToString('O')
+                    }
                 }
             } catch {
+                $CancellationToken.ThrowIfCancellationRequested()
                 $Statistics.SkippedHashes++
                 Write-Verbose "Skipping hash for '$($entry.FullPath)': $($_.Exception.Message)"
             } finally {

@@ -24,6 +24,7 @@ namespace DedupMaster.Native
         private const uint SequentialScan = 0x08000000;
         private const uint UnsafeAttributes = 0x00001000 | 0x00040000 | 0x00400000 | 0x00000400;
         private const uint DirectoryAttribute = 0x10;
+        private const int FileBasicInfoClass = 0;
         private static readonly IntPtr InvalidHandle = new IntPtr(-1);
         private const int SequentialBuffer = 4 * 1024 * 1024;
         private const int SampleBytes = 64 * 1024;
@@ -34,6 +35,13 @@ namespace DedupMaster.Native
             public uint Attributes;
             public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
             public uint Serial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileBasicInfo
+        {
+            public long CreationTime, LastAccessTime, LastWriteTime, ChangeTime;
+            public uint FileAttributes;
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -68,6 +76,9 @@ namespace DedupMaster.Native
         private static extern bool CreateDirectoryW(string path, IntPtr security);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
+            out FileBasicInfo info, uint length);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr FindFirstFileW(string path, out FindData data);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -118,6 +129,7 @@ namespace DedupMaster.Native
             public uint NumberOfLinks { get; internal set; }
             public long SizeBytes { get; internal set; }
             public long LastWriteTimeUtcTicks { get; internal set; }
+            public long ChangeTime { get; internal set; }
             public string FileSystem { get; internal set; }
             public string VolumeRoot { get; internal set; }
             public string InodeKey => $"{VolumeSerialNumber:X8}:{FileIndexHigh:X8}{FileIndexLow:X8}";
@@ -209,9 +221,14 @@ namespace DedupMaster.Native
             if (!GetVolumeInformationW(LongPath(root), IntPtr.Zero, 0, out uint serial, out _, out _,
                 fileSystem, (uint)fileSystem.Capacity)) throw Win32("GetVolumeInformation", root);
             if (serial != info.Serial) throw new IOException($"Volume changed: {path}");
+            string volumeFileSystem = fileSystem.ToString();
+            long changeTime = 0;
+            if ((info.Attributes & DirectoryAttribute) == 0 && volumeFileSystem == "NTFS" &&
+                GetFileInformationByHandleEx(handle, FileBasicInfoClass, out FileBasicInfo basic, (uint)Marshal.SizeOf<FileBasicInfo>()))
+                changeTime = Math.Max(0, basic.ChangeTime);
             return new FileIdentity { VolumeSerialNumber = info.Serial, FileIndexHigh = info.IndexHigh,
                 FileIndexLow = info.IndexLow, NumberOfLinks = info.Links, SizeBytes = Combine(info.SizeHigh, info.SizeLow),
-                LastWriteTimeUtcTicks = Ticks(info.Write), FileSystem = fileSystem.ToString(), VolumeRoot = root };
+                LastWriteTimeUtcTicks = Ticks(info.Write), ChangeTime = changeTime, FileSystem = volumeFileSystem, VolumeRoot = root };
         }
 
         private static SafeFileHandle OpenFile(string path, uint access, uint share)

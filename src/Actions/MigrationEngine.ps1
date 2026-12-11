@@ -215,6 +215,7 @@ function Invoke-SafeFolderMigration {
     if (-not $execute) { return $result }
 
     $gate = Enter-DedupMutation
+    $wal = $null
     try {
     $wal = New-DedupWal -StateDirectory $StateDirectory
     $result.WalPath = $wal.Path
@@ -288,5 +289,12 @@ function Invoke-SafeFolderMigration {
         } finally { $destinationLease.Dispose() }
     }
     return $result
+    } catch {
+        if ($wal -and [IO.File]::Exists([DedupMaster.Native.DedupNativeV3]::LongPath($wal.Path))) {
+            $failure = [InvalidOperationException]::new("$($_.Exception.Message) Recovery journal: $($wal.Path)", $_.Exception)
+            $failure.Data['DedupWalPath'] = $wal.Path
+            throw $failure
+        }
+        throw
     } finally { $gate.ReleaseMutex(); $gate.Dispose() }
 }

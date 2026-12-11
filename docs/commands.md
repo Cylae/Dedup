@@ -21,7 +21,7 @@ Get-Help Invoke-DedupAutoPilot -Full
 | `DriveFS` | `Invoke-DriveFsCacheTool` | Inspect account caches or move them to quarantine | `PURGE` |
 | `Configure` | `Invoke-DedupMaster -Mode Configure` | Preview or save settings | `EXECUTE` |
 
-Headless live operations require `-Live -ExecutionToken <TOKEN>`. The menu starts in dry-run mode unless you launch it with `-Live`. Select `l` and type `LIVE` to enable it for that session. Each subsequent batch still requires its own token. Use `-WhatIf` on mutating commands for an additional PowerShell preview. AutoPilot's regular dry-run writes its preflight CSV, while `-WhatIf` previews the plan without writing it.
+Headless live operations require `-Live -ExecutionToken <TOKEN>`. The menu starts in dry-run mode unless you launch it with `-Live`. Select `l` and type `LIVE` to enable it for that session. Each subsequent batch still requires its own token. AutoPilot writes a preflight CSV during its regular dry run. Add `-WhatIf` to preview the plan in memory. In the menu, `-WhatIf` disables live actions and displays previews in the console.
 
 ## Scan local and Drive files
 
@@ -65,6 +65,8 @@ $batch.WalPath
 ```
 
 AutoPilot builds the plan again before a live batch, so it uses the current scan and live verification. Review the live batch's CSV and journal when reconciling its results. The module command accepts `-Scan $scan` to plan from an in-memory scan. Live verification still checks each candidate. `-LocalDeleteMode RecycleBin` requests Shell recycling for eligible local targets. The default is `Quarantine`.
+
+Use `-IncludeEmpty -MinSizeMB 0` to include zero-byte files when AutoPilot runs its own scan.
 
 | Strategy | Plan |
 |---|---|

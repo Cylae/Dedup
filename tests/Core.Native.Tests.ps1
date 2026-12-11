@@ -114,6 +114,23 @@ Describe 'Native NTFS file operations' {
 }
 
 Describe 'Core safety and persistence' {
+    It 'keeps interactive live mode and audit exports disabled under WhatIf' {
+        $state = Join-Path $TestDrive 'menu-preview-state'
+        $reports = Join-Path $TestDrive 'menu-preview-reports'
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        $choices = [Collections.Generic.Queue[string]]::new([string[]]@('l', '1', 'q'))
+        Mock Read-Host -ModuleName DedupMasterPro { '' }
+        Mock Read-Host -ModuleName DedupMasterPro { $choices.Dequeue() } -ParameterFilter { $Prompt -eq 'Select an action' }
+        Mock Show-DedupConsoleDashboard -ModuleName DedupMasterPro {}
+
+        (& $launcher -Mode Menu -StateDirectory $state -OutputDir $reports -Live -WhatIf 6>&1 | Out-String) |
+            Should -Match 'Audit preview found'
+        Should -Invoke Show-DedupConsoleDashboard -ModuleName DedupMasterPro -Times 3 -Exactly -ParameterFilter { -not $Live }
+        Should -Invoke Read-Host -ModuleName DedupMasterPro -Times 0 -Exactly -ParameterFilter { $Prompt -ne 'Select an action' }
+        $state | Should -Not -Exist
+        $reports | Should -Not -Exist
+    }
+
     It 'validates Configure inputs, resolves local relative paths, and honors WhatIf' {
         $state = Join-Path $TestDrive 'configure-preview'
         $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'

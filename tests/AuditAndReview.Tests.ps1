@@ -26,6 +26,22 @@ Describe 'Read-only storage audit' {
         $text | Should -Match 'Google DriveFS content caches'
     }
 
+    It 'returns the storage snapshot without creating reports when the launcher uses WhatIf' {
+        $reports = Join-Path $TestDrive 'preview-reports'
+        $state = Join-Path $TestDrive 'preview-audit-state'
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        Mock Resolve-DedupOutputDirectory -ModuleName DedupMasterPro { throw 'Report output is unavailable' }
+
+        $preview = & $launcher -Mode Audit -WhatIf -OutputDir $reports -StateDirectory $state
+
+        Should -Invoke Resolve-DedupOutputDirectory -ModuleName DedupMasterPro -Times 0 -Exactly
+        $preview.Snapshot.SchemaVersion | Should -Be 3
+        $preview.TextPath | Should -BeNullOrEmpty
+        $preview.JsonPath | Should -BeNullOrEmpty
+        [IO.Directory]::Exists($reports) | Should -BeFalse
+        [IO.Directory]::Exists($state) | Should -BeFalse
+    }
+
     It 'measures long-path account caches while skipping directory junctions' {
         $cacheRoot = Join-Path $TestDrive 'DriveFS'
         $cache = Join-Path $cacheRoot 'account-one/content_cache'

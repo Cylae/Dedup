@@ -8,7 +8,7 @@ DedupMaster keeps inspection, planning, and execution separate. The scan records
 Invoke-StorageAudit -OutputDir (Join-Path $env:LOCALAPPDATA 'DedupMaster-Reports')
 ```
 
-The audit writes `Storage_Audit_<timestamp>.txt` for operators and `Storage_Audit_<timestamp>.json` for tooling. The JSON includes raw byte counts alongside IEC-formatted values where sizes are reported.
+The audit writes `Storage_Audit_<timestamp>.txt` for operators and `Storage_Audit_<timestamp>.json` for tooling. The JSON includes raw byte counts alongside IEC-formatted values where sizes are reported. With `-WhatIf`, the command returns the collected snapshot without writing either report.
 
 | Section | Contents |
 |---|---|
@@ -81,7 +81,7 @@ $migration = .\DedupMaster.ps1 -Mode Migrate -Source $source -Destination $desti
 $migration.WalPath
 ```
 
-Choose a new destination outside the source tree, with at least the source size plus 100 MiB free. A live run uses Robocopy with junction exclusions, then compares every copied file's SHA-256 and the directory layout. It quarantines the source only after verification. The original tree, including excluded junctions, stays recoverable from the manifest. On a copy or verification failure, inspect the destination and preserve the source while reconciling the recorded state. The migration can also run between distinct directories on the same volume.
+Choose a new destination outside the source tree, with at least the source size plus 100 MiB free. A live run uses Robocopy with junction exclusions, then compares every copied file's SHA-256 and the directory layout. It quarantines the source only after verification. The original tree, including excluded junctions, stays recoverable from the manifest. When an error occurs after the recovery journal has been created, the exception includes its path in the message and in `Exception.Data['DedupWalPath']`. On a copy or verification failure, inspect the destination and preserve the source while reconciling the recorded state. The migration can also run between distinct directories on the same volume.
 
 ## Google Drive for desktop cache
 

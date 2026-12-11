@@ -6,7 +6,7 @@ function Read-DedupHashCache {
     if (![IO.File]::Exists($path)) { return ,$cache }
     try {
         $snapshot = Read-DedupJson -Path $path
-        if ($snapshot.SchemaVersion -ne 1) { return ,$cache }
+        if ($snapshot.SchemaVersion -ne 2) { return ,$cache }
         $threshold = [DateTimeOffset]::UtcNow.AddDays(-90)
         foreach ($entry in $snapshot.Entries.GetEnumerator()) {
             $timestamp = [DateTimeOffset]$entry.Value.CachedAtUtc
@@ -41,6 +41,6 @@ function Save-DedupHashCache {
                 $merged[$entry.Key] = $entry.Value
             }
         }
-        Write-DedupJsonAtomic -Path $path -Value @{ SchemaVersion = 1; Entries = $merged }
+        Write-DedupJsonAtomic -Path $path -Value @{ SchemaVersion = 2; Entries = $merged }
     } finally { $lock.Dispose() }
 }

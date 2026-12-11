@@ -82,6 +82,25 @@ Describe 'Guarded duplicate actions on NTFS' {
         $protected.IsProtected | Should -BeFalse
     }
 
+    It 'plans zero-byte duplicates only when IncludeEmpty is set' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        foreach ($file in $fixture.Files) { [IO.File]::WriteAllBytes($file, [byte[]]@()) }
+        $state = Join-Path $fixture.Directory 'state'
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        $options = @{
+            AutoMode = $true; AutoStrategy = 'QuarantineOnly'; LocalPaths = $fixture.Directory
+            StateDirectory = $state; MinSizeMB = 0; WhatIf = $true
+        }
+
+        (& $launcher @options).Plan.Count | Should -Be 0
+        $preview = & $launcher @options -IncludeEmpty
+        $preview.Plan.Count | Should -Be 1
+        $preview.Plan[0].SizeBytes | Should -Be 0
+        $preview.PlanPath | Should -BeNullOrEmpty
+        $state | Should -Not -Exist
+        foreach ($file in $fixture.Files) { $file | Should -Exist }
+    }
+
     It 'provides the recovery journal when a live batch partially commits' {
         $fixture = New-DuplicateFixture -Root $TestDrive -Third
         $scan = Invoke-DedupScan -LocalPaths $fixture.Directory -MinSizeMB 0 -StateDirectory $TestDrive
@@ -312,9 +331,16 @@ Describe 'Verified migration and rollback' {
             [IO.File]::WriteAllBytes($file, $bytes)
             return $LASTEXITCODE
         }
-        { Invoke-SafeFolderMigration -SourcePath $source -DestinationPath $destination -StateDirectory $root -Live -ExecutionToken MIGRATE } |
-            Should -Throw '*SAFETY_ABORT_DRIFT*'
+        $failure = $null
+        try {
+            $null = Invoke-SafeFolderMigration -SourcePath $source -DestinationPath $destination -StateDirectory $root -Live -ExecutionToken MIGRATE
+        } catch { $failure = $_.Exception }
+        $failure.Message | Should -Match 'SAFETY_ABORT_DRIFT.*Recovery journal:'
+        $journal = $failure.Data['DedupWalPath']
+        $journal | Should -Exist
+        $records = @(Get-Content -LiteralPath $journal | ConvertFrom-Json)
+        ($records.Phase -join ',') | Should -BeExactly 'INTENT,ABORTED'
+        @($records | Where-Object Action -NE 'MigrateCopy').Count | Should -Be 0
         [IO.File]::ReadAllText($sourceFile, $script:utf8) | Should -BeExactly 'migration proof'
-        Get-ChildItem (Join-Path $root 'manifests') -Filter '*.jsonl' | Get-Content | Should -Not -Match '"Action":"MigrateFolder"'
     }
 }

@@ -124,6 +124,7 @@ function Invoke-DedupScan {
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
+    $CancellationToken.ThrowIfCancellationRequested()
     $writeState = Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken EXECUTE
     $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory
     $config = Get-DedupConfig -StateDirectory $StateDirectory
@@ -237,6 +238,7 @@ function Invoke-DedupScan {
     $fullWork.AddRange($remoteWork)
     $groups = @(Get-DedupChecksumGroup -Entries $fullWork.ToArray() -KeepPolicy $KeepPolicy |
             Sort-Object -Stable -Property @{ Expression = { $_.RecoverableBytes }; Descending = $true }, 'Id')
+    $CancellationToken.ThrowIfCancellationRequested()
     $statistics.DuplicateGroups = $groups.Count
     foreach ($group in $groups) { $statistics.RecoverableBytes += $group.RecoverableBytes }
 
@@ -252,6 +254,7 @@ function Invoke-DedupScan {
         ReportPath = $null
     }
     if ($writeState -and $PSCmdlet.ShouldProcess($StateDirectory, 'Save the scan snapshot and hash cache')) {
+        $CancellationToken.ThrowIfCancellationRequested()
         $scan.DryRun = $false
         Save-DedupHashCache -StateDirectory $StateDirectory -Cache $cache
         Write-DedupJsonAtomic -Path ([System.IO.Path]::Combine($StateDirectory, 'last_scan_v3.json')) -Value $scan
@@ -260,6 +263,8 @@ function Invoke-DedupScan {
         $directory = Resolve-DedupOutputDirectory -OutputDir $OutputDir -CloudRoots $cloudRoots
         $reportPath = [System.IO.Path]::Combine($directory, "Dedup_Scan_$(Get-DedupTimestamp).json")
         if ($PSCmdlet.ShouldProcess($reportPath, 'Export the scan report')) {
+            # Once state publication starts, allow all approved outputs to finish.
+            if ($scan.DryRun) { $CancellationToken.ThrowIfCancellationRequested() }
             $scan.ReportPath = $reportPath
             Write-DedupJsonAtomic -Path $reportPath -Value $scan
         }

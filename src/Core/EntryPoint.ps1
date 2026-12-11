@@ -91,6 +91,8 @@ function Invoke-DedupMaster {
         $arguments = @{}
         foreach ($name in $PSBoundParameters.Keys) {
             if ($name -in 'Mode','AutoMode') { continue }
+            # The menu reads the WhatIf preference set by this entry point.
+            if ($Mode -eq 'Menu' -and $name -eq 'WhatIf') { continue }
             if ($supported.ContainsKey($name)) {
                 $arguments[$name] = $PSBoundParameters[$name]
                 continue

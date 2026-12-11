@@ -340,6 +340,7 @@ function Invoke-DedupAutoPilot {
     AuditOnly records an empty action plan. Mutating strategies require Live and the exact EXECUTE token.
     The plan reports logical bytes eligible for removal and identifies each candidate's peer count.
     AllowPeerRemoval permits quarantine of a complete set of in-scope hardlink peers.
+    Use IncludeEmpty with MinSizeMB 0 to consider zero-byte files when AutoPilot runs its own scan.
     .EXAMPLE
     Invoke-DedupAutoPilot -AutoStrategy HardlinkOnly -LocalPaths 'D:\Videos' -OutputDir 'C:\Reports'
     .EXAMPLE
@@ -352,6 +353,7 @@ function Invoke-DedupAutoPilot {
         [string[]]$LocalPaths,
         [string]$DriveRemote,
         [ValidateRange(0.0, 8796093022207.0)][double]$MinSizeMB,
+        [switch]$IncludeEmpty,
         [ValidateSet('Newest', 'Oldest', 'LocalFirst', 'DriveFirst', 'ShortestPath')][string]$KeepPolicy,
         [ValidateSet('Quarantine', 'SameDriveQuarantine', 'RecycleBin')][string]$LocalDeleteMode,
         [string[]]$ProtectedPaths,
@@ -377,7 +379,7 @@ function Invoke-DedupAutoPilot {
             ProtectedPaths = $ProtectedPaths
             CustomCloudExclusions = $CustomCloudExclusions
         }
-        foreach ($name in @('LocalPaths', 'DriveRemote', 'MinSizeMB', 'ExcludedExtensions', 'ExportReport', 'OutputDir')) {
+        foreach ($name in @('LocalPaths', 'DriveRemote', 'MinSizeMB', 'IncludeEmpty', 'ExcludedExtensions', 'ExportReport', 'OutputDir')) {
             if ($PSBoundParameters.ContainsKey($name)) { $scanArgs[$name] = $PSBoundParameters[$name] }
         }
         $Scan = Invoke-DedupScan @scanArgs

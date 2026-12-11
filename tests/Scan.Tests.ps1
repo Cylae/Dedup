@@ -49,8 +49,10 @@ Describe 'NTFS inventory and content grouping' {
         $second = Invoke-DedupScan @parameters
         $second.Statistics.FullCacheHits | Should -Be 2
         $second.Statistics.FullHashes | Should -Be 0
+        $originalWriteTime = [IO.File]::GetLastWriteTimeUtc($right)
         [IO.File]::WriteAllText($right, 'change!!')
-        [IO.File]::SetLastWriteTimeUtc($right, [DateTime]::UtcNow.AddSeconds(2))
+        [IO.File]::SetLastWriteTimeUtc($right, $originalWriteTime)
+        [IO.File]::GetLastWriteTimeUtc($right) | Should -Be $originalWriteTime
         $third = Invoke-DedupScan @parameters
         $third.Statistics.QuickCacheHits | Should -Be 1
         $third.Statistics.QuickHashes | Should -Be 1
@@ -126,6 +128,31 @@ Describe 'NTFS inventory and content grouping' {
         $result.ReportPath | Should -BeNullOrEmpty
         $script:scanState | Should -Not -Exist
         $reportDirectory | Should -Not -Exist
+    }
+
+    It 'honors cancellation for an empty scan scope' {
+        $cancellation = [Threading.CancellationTokenSource]::new()
+        try {
+            $cancellation.Cancel()
+            {
+                Invoke-DedupScan -LocalPaths @() -StateDirectory $script:scanState -CancellationToken $cancellation.Token
+            } | Should -Throw -ErrorId 'OperationCanceledException,Invoke-DedupScan'
+        } finally { $cancellation.Dispose() }
+    }
+
+    It 'leaves state and reports unwritten when grouping is canceled' {
+        $script:scanCancellation = [Threading.CancellationTokenSource]::new()
+        Mock Get-DedupChecksumGroup -ModuleName DedupMasterPro { $script:scanCancellation.Cancel() }
+        $reportDirectory = Join-Path $script:scanRoot 'report'
+        try {
+            {
+                Invoke-DedupScan -LocalPaths @() -StateDirectory $script:scanState -CancellationToken $script:scanCancellation.Token `
+                    -Live -ExecutionToken EXECUTE -ExportReport -OutputDir $reportDirectory
+            } | Should -Throw -ErrorId 'OperationCanceledException,Invoke-DedupScan'
+            Should -Invoke Get-DedupChecksumGroup -ModuleName DedupMasterPro -Times 1 -Exactly
+            $script:scanState | Should -Not -Exist
+            $reportDirectory | Should -Not -Exist
+        } finally { $script:scanCancellation.Dispose() }
     }
 }
 

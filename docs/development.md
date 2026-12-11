@@ -19,7 +19,7 @@ The module compiles the C# sources once per PowerShell process. File operations 
 
 ## Scan pipeline
 
-1. Load eligible entries from the local hash cache. Its key includes normalized path, size, last-write ticks, and inode.
+1. Load eligible entries from the local hash cache. Its key includes normalized path, size, last-write time, inode, and NTFS change time. Files without a usable change time are hashed when needed. A scan ignores hash caches created with the earlier schema.
 2. Walk local roots iteratively and stream Drive metadata into exact-size buckets. Common system folders, excluded extensions, and unsafe entries are skipped. The rclone transport reads one object at a time. Candidate indexes still grow with the number of indexed files.
 3. Group local candidates by inode and collect their peer paths. Protection and scope information are attached to the whole inode.
 4. Schedule quick-hash work for local-only collisions. The hash uses a 64 KiB head and tail, or the entire small file. A bucket with a Drive candidate goes directly to full hashing. The scheduler uses one worker for rotational or unknown disks and bounded parallel work for solid-state storage.

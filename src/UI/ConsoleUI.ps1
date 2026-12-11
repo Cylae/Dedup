@@ -87,7 +87,13 @@ function Invoke-DedupConsoleMenu {
             switch ($choice) {
                 '1' {
                     $audit = Invoke-StorageAudit -OutputDir $OutputDir -StateDirectory $StateDirectory -Config $Config
-                    Show-DedupConsoleResult -Result $audit -Property TextPath, JsonPath
+                    if ($audit.TextPath) {
+                        Show-DedupConsoleResult -Result $audit -Property TextPath, JsonPath
+                    } else {
+                        $topology = $audit.Snapshot.Topology
+                        Write-Information ("Audit preview found {0} logical volumes and {1} physical disks." -f
+                            $topology.LogicalVolumes.Count, $topology.PhysicalDisks.Count) -InformationAction Continue
+                    }
                 }
                 '2' {
                     $scope = Read-DedupScope -LocalPaths $LocalPaths -DriveRemote $DriveRemote
@@ -130,7 +136,15 @@ function Invoke-DedupConsoleMenu {
                         AllowPeerRemoval = $allowPeers
                     }
                     $preview = Invoke-DedupAutoPilot @autoArgs
-                    Write-Information "Preflight plan $($preview.PlanPath) contains $($preview.Plan.Count) operations." -InformationAction Continue
+                    if ($preview.PlanPath) {
+                        Write-Information "Preflight plan $($preview.PlanPath) contains $($preview.Plan.Count) operations." -InformationAction Continue
+                    } else {
+                        Write-Information "Preflight preview contains $($preview.Plan.Count) operations." -InformationAction Continue
+                        if ($preview.Plan.Count) {
+                            $planText = $preview.Plan | Format-Table Action, TargetPath, SurvivorPath, SizeBytes -Wrap | Out-String -Width 180
+                            Write-Information $planText -InformationAction Continue
+                        }
+                    }
                     if ($liveSession -and $preview.Plan.Count) {
                         $token = Read-Host 'Review the CSV. Type EXECUTE to apply the plan'
                         $result = Invoke-DedupAutoPilot @autoArgs -Live -ExecutionToken $token

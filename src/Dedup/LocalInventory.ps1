@@ -145,6 +145,7 @@ function Get-DedupInodeGroup {
             SizeBytes = [long]$identity.SizeBytes
             ModifiedUtc = $modified.ToString('O')
             LastWriteTimeUtcTicks = [long]$identity.LastWriteTimeUtcTicks
+            ChangeTime = [long]$identity.ChangeTime
             MD5 = ''
             SHA256 = ''
             QuickHash = ''
