@@ -3,6 +3,19 @@ BeforeAll {
 }
 
 Describe 'Authorization, path boundaries and exports' {
+    It 'honors lowercase protection names and rejects duplicate or case-colliding configuration keys' {
+        $file = Join-Path $TestDrive 'config.json'
+        [IO.File]::WriteAllText($file, '{"protectedpaths":["C:/vault"]}')
+        (Invoke-DedupMaster -Mode Configure -StateDirectory $TestDrive).ProtectedPaths[0] | Should -BeExactly 'C:/vault'
+        foreach ($second in 'ProtectedPaths','protectedpaths','Protected\u0050aths') {
+            $raw = '{"ProtectedPaths":["C:/vault"],"' + $second + '":[]}'
+            [IO.File]::WriteAllText($file, $raw)
+            { Invoke-DedupMaster -Mode Configure -StateDirectory $TestDrive -Live -ExecutionToken EXECUTE } |
+                Should -Throw '*Duplicate configuration key*'
+            [IO.File]::ReadAllText($file) | Should -BeExactly $raw
+        }
+    }
+
     It 'requires ordinal tokens even when culture-aware comparisons ignore an embedded character' {
         InModuleScope DedupMasterPro {
             foreach ($token in 'EXECUTE','RESTORE','MIGRATE','PURGE') {
@@ -73,6 +86,12 @@ Describe 'Authorization, path boundaries and exports' {
 }
 
 Describe 'Write-ahead recovery journal integrity' {
+    It 'rejects a complete line with conflicting outcome fields before any recovery' {
+        $file = Join-Path $TestDrive 'conflict.jsonl'
+        [IO.File]::WriteAllText($file, '{"Phase":"ABORTED","Phase":"INTENT"}' + [char]10)
+        { Restore-DedupQuarantine -ManifestPath $file -StateDirectory $TestDrive } | Should -Throw '*Duplicate WAL key*'
+    }
+
     It 'refuses a journal hardlinked to another file before appending any bytes' {
         InModuleScope DedupMasterPro -Parameters @{ Sandbox = $TestDrive } {
             $data = Join-Path $Sandbox 'my-data.bin'

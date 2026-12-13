@@ -113,6 +113,7 @@ function Read-DedupWal {
                     if ($lineStream.Length -eq 0) { continue }
                     $line = $utf8.GetString($lineStream.GetBuffer(), 0, [int]$lineStream.Length)
                     $lineStream.SetLength(0)
+                    Assert-DedupJsonKey -Json $line -Kind WAL
                     $record = ConvertFrom-Json -InputObject $line -AsHashtable -Depth 30 -NoEnumerate
                     $operation = [guid]::Empty
                     if ($record -isnot [Collections.IDictionary] -or $record['SchemaVersion'] -ne 1 -or

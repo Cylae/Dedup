@@ -126,6 +126,46 @@
       "acceptance_cmd": "pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
       "retries": 0,
       "status": "IN_PROGRESS"
+    },
+    {
+      "id": "fix-lab-fixture",
+      "title": "Investigate and correct lab-fixture gate failure",
+      "depends_on": [],
+      "owner_agent": "remediation",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/Test-Lab.ps1",
+      "retries": 1,
+      "status": "FAILED",
+      "last_failure_commit": "51930c6d8954b89731e2d1398bd541c64116eeac"
+    },
+    {
+      "id": "fix-review-validation",
+      "title": "Investigate and correct review-validation gate failure",
+      "depends_on": [],
+      "owner_agent": "remediation",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/Test-ControlPlane.ps1",
+      "retries": 1,
+      "status": "FAILED",
+      "last_failure_commit": "51930c6d8954b89731e2d1398bd541c64116eeac"
+    },
+    {
+      "id": "fix-config-duplicate",
+      "title": "Investigate and correct config-duplicate gate failure",
+      "depends_on": [],
+      "owner_agent": "remediation",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/Test-Lab.ps1",
+      "retries": 1,
+      "status": "FAILED",
+      "last_failure_commit": "51930c6d8954b89731e2d1398bd541c64116eeac"
+    },
+    {
+      "id": "fix-static",
+      "title": "Investigate and correct static gate failure",
+      "depends_on": [],
+      "owner_agent": "remediation",
+      "acceptance_cmd": "bash .autonomy/gatekeeper --fast",
+      "retries": 1,
+      "status": "FAILED",
+      "last_failure_commit": "51930c6d8954b89731e2d1398bd541c64116eeac"
     }
   ]
 }

@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+# Git supplies one update per line. Never consume a later update as gate input.
+seen=' '
+while IFS=' ' read -r local_ref local_oid remote_ref remote_oid extra; do
+    if [ -z "$local_ref" ] || [ -z "$remote_ref" ] || [ -z "$remote_oid" ] || [ -n "$extra" ]; then
+        echo 'Malformed Git pre-push update.' >&2
+        exit 1
+    fi
+    case "$local_oid" in
+        *[!0-9a-fA-F]*) echo 'Invalid Git object ID.' >&2; exit 1 ;;
+    esac
+    case "${#local_oid}" in
+        40|64) ;;
+        *) echo 'Invalid Git object ID length.' >&2; exit 1 ;;
+    esac
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;; # A deletion has no outgoing tree.
+    esac
+    case "$seen" in
+        *" $local_oid "*) continue ;;
+    esac
+    .autonomy/gatekeeper --fast --ref "$local_oid" </dev/null
+    seen="$seen$local_oid "
+done

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "phase": "bootstrap",
+  "phase": "remediation",
   "branch": "autonomy/dedup-v3-verification",
   "baseline_commit": "f8645d61890eac05c93fc47e57fbe4317090fb21",
   "stack": [
@@ -26,5 +26,7 @@
     "Keep local state and lab logs out of git",
     "Mark completed work only after independent verification"
   ],
-  "retry_counters": "See backlog.json tasks[].retries"
+  "retry_counters": "See backlog.json tasks[].retries",
+  "checkpoint_commit": "51930c6d8954b89731e2d1398bd541c64116eeac",
+  "checkpoint_utc": "2026-12-13T23:18:59.3153474Z"
 }

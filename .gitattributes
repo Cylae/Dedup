@@ -1,0 +1,3 @@
+/.autonomy/gatekeeper text eol=lf
+/.githooks/pre-commit text eol=lf
+/.githooks/pre-push text eol=lf

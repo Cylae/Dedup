@@ -43,10 +43,10 @@ function Get-DedupConfig {
     $path = [IO.Path]::Combine($directory, 'config.json')
     if (!(Test-DedupLocalPath -Path $path -CloudRoots $roots -AllowMissing)) { throw "SAFETY_ABORT: Unsafe config path: $path" }
     if ([IO.File]::Exists($path)) {
-        $saved = Read-DedupJson -Path $path
+        $saved = Read-DedupJson -Path $path -Configuration
         if ($saved -isnot [Collections.IDictionary]) { throw 'config.json must contain a JSON object.' }
-        foreach ($name in @($defaults.Keys)) {
-            if ($saved.Contains($name)) { $defaults[$name] = $saved[$name] }
+        foreach ($name in $saved.psbase.Keys) {
+            if ($defaults.Contains($name)) { $defaults[$name] = $saved[$name] }
         }
     }
     if ($null -eq $defaults.MinSizeMB -or $defaults.MinSizeMB -is [bool]) { throw 'Invalid MinSizeMB in config.json.' }
