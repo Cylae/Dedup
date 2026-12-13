@@ -213,7 +213,7 @@ function Invoke-DedupScan {
         $ambiguousIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $pathIds = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
         $idPaths = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-        Get-DedupDriveInventory -Remote $DriveRemote -MinSizeBytes $minSizeBytes -IncludeEmpty:$IncludeEmpty `
+        Get-DedupDriveInventory -Remote $DriveRemote -CloudRoots $cloudRoots -MinSizeBytes $minSizeBytes -IncludeEmpty:$IncludeEmpty `
             -ProtectedPaths $ProtectedPaths -ExcludedExtensions $extensions -TimeoutSeconds $DriveTimeoutSeconds `
             -CancellationToken $CancellationToken | ForEach-Object {
             if (!$_.FullPath) {

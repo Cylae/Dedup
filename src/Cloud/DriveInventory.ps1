@@ -76,6 +76,7 @@ function Get-DedupDriveInventory {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Remote,
+        [string[]] $CloudRoots,
         [long] $MinSizeBytes = 0,
         [switch] $IncludeEmpty,
         [string[]] $ExcludedExtensions = @(),
@@ -85,13 +86,13 @@ function Get-DedupDriveInventory {
     )
 
     $root = Normalize-DedupPath -Path $Remote -Source Drive
-    Assert-DedupDriveBackend -Path $root -CancellationToken $CancellationToken -TimeoutSeconds ([Math]::Min(120, $TimeoutSeconds))
+    Assert-DedupDriveBackend -Path $root -CloudRoots $CloudRoots -CancellationToken $CancellationToken -TimeoutSeconds ([Math]::Min(120, $TimeoutSeconds))
     $prefix = if ($root.EndsWith(':', [StringComparison]::Ordinal)) { $root } else { "$root/" }
     $connectionPath = ConvertTo-DedupDriveConnectionPath -Path $root
     $arguments = @('lsjson', $connectionPath, '--recursive', '--files-only', '--fast-list', '--hash',
         '--hash-type', 'SHA-256', '--hash-type', 'MD5', '--drive-skip-shortcuts=true',
         '--drive-skip-gdocs=true', '--drive-trashed-only=false')
-    Invoke-DedupRclone -ArgumentList $arguments -TimeoutSeconds $TimeoutSeconds -CancellationToken $CancellationToken -StreamJsonArray |
+    Invoke-DedupRclone -ArgumentList $arguments -CloudRoots $CloudRoots -TimeoutSeconds $TimeoutSeconds -CancellationToken $CancellationToken -StreamJsonArray |
         ForEach-Object {
             $item = $_
             $relative = [string]$item['Path']

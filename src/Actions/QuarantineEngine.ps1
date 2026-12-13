@@ -328,7 +328,7 @@ function Invoke-DedupRecycleStagedFile {
     try {
         Invoke-DedupJournaledOperation -Wal $Wal -Record $record -Operation {
             if ($Survivor.Source -eq 'Drive') {
-                Assert-DedupRemoteEvidence @evidence
+                Assert-DedupRemoteEvidence @evidence -CloudRoots $CloudRoots
             } else {
                 [void](Open-DedupLocalEvidence @evidence @localLease)
             }

@@ -28,10 +28,10 @@ function Test-DedupEntryPath {
 }
 
 function Assert-DedupRemoteEvidence {
-    param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)][string]$Algorithm)
+    param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)][string]$Algorithm, [string[]]$CloudRoots)
 
     try {
-        $fresh = Get-DedupDriveStat -Path $Entry.FullPath
+        $fresh = Get-DedupDriveStat -Path $Entry.FullPath -CloudRoots $CloudRoots
         if (-not $fresh -or -not $Entry.DriveId -or ![string]::Equals($fresh.DriveId, $Entry.DriveId, [StringComparison]::Ordinal) -or
             $fresh.SizeBytes -ne $Entry.SizeBytes -or $fresh.$Algorithm -ne $Entry.$Algorithm -or
             $fresh.LastWriteTimeUtcTicks -ne $Entry.LastWriteTimeUtcTicks) {

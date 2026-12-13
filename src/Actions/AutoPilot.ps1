@@ -268,13 +268,13 @@ function Invoke-DedupActionBatch {
                 }
                 Invoke-DedupJournaledOperation -Wal $wal -Record $record -Operation {
                     if ($survivor.Source -eq 'Drive') {
-                        Assert-DedupRemoteEvidence -Entry $survivor -Algorithm $algorithm
+                        Assert-DedupRemoteEvidence -Entry $survivor -Algorithm $algorithm -CloudRoots $cloudRoots
                     }
                     else {
                         [void](Open-DedupLocalEvidence -Entry $survivor -Algorithm $algorithm -CloudRoots $cloudRoots -Memo $memo)
                     }
                     switch ($action) {
-                        'TrashDrive' { Invoke-DedupDriveTrash -Target $target -Algorithm $algorithm }
+                        'TrashDrive' { Invoke-DedupDriveTrash -Target $target -Algorithm $algorithm -CloudRoots $cloudRoots }
                         'HardlinkLocal' {
                             # The native operation holds its own verified survivor lease and owns rollback.
                             $memo.Lease.Dispose()

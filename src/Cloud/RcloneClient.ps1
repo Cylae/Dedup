@@ -1,18 +1,31 @@
+function Find-DedupRclone {
+    param([string[]]$CloudRoots)
+    if (!$CloudRoots) { $CloudRoots = @(Get-DedupCloudRoots) }
+    foreach ($segment in $env:PATH -split ';') {
+        $directory = [Environment]::ExpandEnvironmentVariables($segment.Trim().Trim('"'))
+        if (![IO.Path]::IsPathFullyQualified($directory)) { continue }
+        try {
+            $candidate = [IO.Path]::Combine($directory, 'rclone.exe')
+            $safe = Resolve-DedupLocalSafePath -Path $candidate -CloudRoots $CloudRoots
+            if ($safe -and [IO.File]::Exists([DedupMaster.Native.DedupNativeV3]::LongPath($safe))) { return $safe }
+        } catch { Write-Verbose "Skipping invalid rclone search location '$directory'." }
+    }
+    throw 'A local rclone.exe on a safe PATH entry is required for Google Drive operations.'
+}
+
 function Invoke-DedupRclone {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string[]] $ArgumentList,
+        [string[]] $CloudRoots,
         [ValidateRange(1, 86400)] [int] $TimeoutSeconds = 120,
         [ValidateRange(1, 10)] [int] $Attempts = 3,
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None,
         [switch] $StreamJsonArray
     )
 
-    $rclone = Get-Command rclone.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $rclone) { throw 'rclone.exe is required for Google Drive operations.' }
-
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = $rclone.Source
+    $startInfo.FileName = Find-DedupRclone -CloudRoots $CloudRoots
     $startInfo.UseShellExecute = $false
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
@@ -108,6 +121,7 @@ function Assert-DedupDriveBackend {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
+        [string[]] $CloudRoots,
         [ValidateRange(1, 86400)] [int] $TimeoutSeconds = 120,
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
@@ -116,7 +130,7 @@ function Assert-DedupDriveBackend {
     if (!(Test-DedupDrivePath $Path)) {
         throw "SAFETY_ABORT: '$name' is not an unambiguous named rclone remote."
     }
-    $json = Invoke-DedupRclone -ArgumentList @('listremotes', '--json') -CancellationToken $CancellationToken -TimeoutSeconds $TimeoutSeconds
+    $json = Invoke-DedupRclone -ArgumentList @('listremotes', '--json') -CloudRoots $CloudRoots -CancellationToken $CancellationToken -TimeoutSeconds $TimeoutSeconds
     $remotes = @(ConvertFrom-Json -InputObject $json -AsHashtable -Depth 10)
     $selected = @($remotes | Where-Object { $_.source -eq 'environment' -and $_.name -ieq $name })
     if ($selected.Count -eq 0) { $selected = @($remotes | Where-Object { $_.name -ceq $name }) }
@@ -138,15 +152,16 @@ function Get-DedupDriveStat {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
+        [string[]] $CloudRoots,
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
     $normalized = Normalize-DedupPath -Path $Path -Source Drive
-    Assert-DedupDriveBackend -Path $normalized -CancellationToken $CancellationToken
+    Assert-DedupDriveBackend -Path $normalized -CloudRoots $CloudRoots -CancellationToken $CancellationToken
     $connectionPath = ConvertTo-DedupDriveConnectionPath -Path $normalized
     $arguments = @('lsjson', $connectionPath, '--stat', '--hash', '--hash-type', 'SHA-256', '--hash-type', 'MD5',
         '--drive-skip-shortcuts=true', '--drive-skip-gdocs=true', '--drive-trashed-only=false')
-    $json = Invoke-DedupRclone -ArgumentList $arguments -CancellationToken $CancellationToken
+    $json = Invoke-DedupRclone -ArgumentList $arguments -CloudRoots $CloudRoots -CancellationToken $CancellationToken
     $item = ConvertFrom-DedupDriveObject -Json $json
     $entry = ConvertTo-DedupDriveEntry -Item $item -FullPath $normalized
     if (-not $entry) { throw "SAFETY_ABORT_DRIFT: Drive file lacks a live object ID or server checksum: $normalized" }
@@ -158,13 +173,14 @@ function Remove-DedupDriveToTrash {
     param(
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [string] $ExpectedId,
+        [string[]] $CloudRoots,
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
     $normalized = Normalize-DedupPath -Path $Path -Source Drive
     if ($normalized.EndsWith(':', [StringComparison]::Ordinal)) { throw 'SAFETY_ABORT: Drive root is not a file.' }
     if ($PSCmdlet.ShouldProcess($normalized, 'Move Google Drive file to Trash')) {
-        Assert-DedupDriveBackend -Path $normalized -CancellationToken $CancellationToken
+        Assert-DedupDriveBackend -Path $normalized -CloudRoots $CloudRoots -CancellationToken $CancellationToken
         $connectionPath = ConvertTo-DedupDriveConnectionPath -Path $normalized
         # Drive allows multiple objects with the same name. A successful --stat
         # may select just one of them, so recheck uniqueness before deletefile.
@@ -175,7 +191,7 @@ function Remove-DedupDriveToTrash {
         $listing = @('lsjson', $folder, '--max-depth', '1', '--files-only', '--drive-skip-shortcuts=true',
             '--drive-skip-gdocs=true', '--drive-trashed-only=false')
         $check = @{ Names = 0; SameId = $false }
-        Invoke-DedupRclone -ArgumentList $listing -StreamJsonArray -CancellationToken $CancellationToken | ForEach-Object {
+        Invoke-DedupRclone -ArgumentList $listing -CloudRoots $CloudRoots -StreamJsonArray -CancellationToken $CancellationToken | ForEach-Object {
             if ([string]::Equals($_['Path'], $leaf, [StringComparison]::Ordinal)) {
                 $check.Names++
                 $check.SameId = [string]::Equals($_['ID'], $ExpectedId, [StringComparison]::Ordinal)
@@ -188,6 +204,6 @@ function Remove-DedupDriveToTrash {
             '--drive-skip-gdocs=true', '--drive-trashed-only=false', '--dry-run=false', '--interactive=false',
             '--backup-dir=', '--suffix=')
         # A command-level retry could resolve the same name to a different object after a successful request.
-        $null = Invoke-DedupRclone -ArgumentList $arguments -CancellationToken $CancellationToken -Attempts 1
+        $null = Invoke-DedupRclone -ArgumentList $arguments -CloudRoots $CloudRoots -CancellationToken $CancellationToken -Attempts 1
     }
 }
