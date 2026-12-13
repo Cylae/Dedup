@@ -1,2 +1,4 @@
 /dist/
 /TestResults/
+/.autonomy/logs/
+/.autonomy/last_report.json

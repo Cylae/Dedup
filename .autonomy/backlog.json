@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "discovery",
+      "title": "Inspect Windows host, module architecture and verification boundaries",
+      "depends_on": [],
+      "owner_agent": "orchestrator",
+      "acceptance_cmd": "git status --short --branch; pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
+      "retries": 1,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "invariants",
+      "title": "Map security, filesystem and reporting contracts to executable checks",
+      "depends_on": [
+        "discovery"
+      ],
+      "owner_agent": "orchestrator",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
+      "retries": 1,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "gate",
+      "title": "Implement and independently verify the shared gate and structured evidence",
+      "depends_on": [
+        "discovery"
+      ],
+      "owner_agent": "automation-gate",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
+      "retries": 1,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "routines",
+      "title": "Connect local Git hooks and hosted Windows to the same entry point",
+      "depends_on": [
+        "gate"
+      ],
+      "owner_agent": "automation-ci",
+      "acceptance_cmd": "git diff --check; pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
+      "retries": 1,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "forensics",
+      "title": "Inspect runtime correctness and exercise defensive conditions in isolated fixtures",
+      "depends_on": [
+        "invariants"
+      ],
+      "owner_agent": "defensive-review",
+      "acceptance_cmd": "pwsh -NoProfile -File scripts/Test-Repository.ps1 -PesterOnly",
+      "retries": 1,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "clean-room",
+      "title": "Verify a cold source checkout with clean Windows lab state",
+      "depends_on": [
+        "routines",
+        "forensics"
+      ],
+      "owner_agent": "orchestrator",
+      "acceptance_cmd": "bash .autonomy/gatekeeper --clean-room",
+      "retries": 1,
+      "status": "PENDING"
+    },
+    {
+      "id": "handoff",
+      "title": "Publish traceable gate evidence and maintenance instructions",
+      "depends_on": [
+        "clean-room"
+      ],
+      "owner_agent": "orchestrator",
+      "acceptance_cmd": "git diff --check; git status --porcelain",
+      "retries": 1,
+      "status": "PENDING"
+    }
+  ]
+}

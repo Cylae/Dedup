@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "phase": "discovery",
+  "branch": "autonomy/engineering-pass",
+  "baseline_commit": "68c40e7e05054e5858f9326a7a6312a212634941",
+  "stack": [
+    "PowerShell",
+    "C#",
+    "Win32",
+    "rclone",
+    "Pester"
+  ],
+  "assignments": {
+    "orchestrator": "state, invariants, integration and certification",
+    "automation-gate": "clean-room gate and report",
+    "automation-ci": "hooks and Windows CI",
+    "defensive-review": "runtime and test findings"
+  },
+  "decisions": [
+    "Preserve the PowerShell module and its public commands.",
+    "Reuse the native NTFS and rclone fixtures on Windows.",
+    "Run live filesystem cases only against temporary fixtures."
+  ]
+}
