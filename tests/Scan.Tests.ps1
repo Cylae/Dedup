@@ -405,6 +405,16 @@ Describe 'Google Drive zero-download transport' {
         $env:DEDUP_TEST_RCLONE_MODE = $script:previousMode
     }
 
+    It 'refuses a PATH executable within a custom cloud exclusion before launching it' {
+        $savedPath = $env:PATH
+        try {
+            $env:PATH = $script:shimDirectory
+            { Invoke-DedupScan -DriveRemote 'cloudfixture:' -StateDirectory $script:driveFixture -CustomCloudExclusions $script:shimDirectory } |
+                Should -Throw '*safe PATH entry*'
+        } finally { $env:PATH = $savedPath }
+        (Join-Path $script:driveFixture 'calls.tsv') | Should -Not -Exist
+    }
+
     It 'streams SHA-256 and MD5-only records and performs no file-content command during a dry scan' {
         $local = Join-Path $script:driveFixture 'local.txt'
         [IO.File]::WriteAllText($local, 'same')

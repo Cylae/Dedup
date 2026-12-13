@@ -53,7 +53,7 @@ function Get-DedupActionPlan {
     )
 
     if ($Strategy -eq 'AuditOnly') { return }
-    foreach ($group in @($Scan.Groups | Sort-Object Id)) {
+    foreach ($group in @($Scan.Groups | Sort-Object -Stable -Culture en-US -CaseSensitive -Property Id)) {
         $entries = @(Get-DedupActiveEntry -Group $group -ProtectedPaths $ProtectedPaths)
         if ($entries.Count -lt 2) { continue }
         if ($Strategy -eq 'HardlinkOnly') {
@@ -64,7 +64,7 @@ function Get-DedupActionPlan {
                 $canonical = Select-DedupSurvivor -Entries $volume.Group -KeepPolicy $KeepPolicy
                 if ($canonical.IsProtected) { continue }
                 $capacity = 1023 - $canonical.LinkCount
-                foreach ($target in @($volume.Group | Sort-Object FullPath)) {
+                foreach ($target in @($volume.Group | Sort-Object -Stable -Culture en-US -CaseSensitive -Property FullPath)) {
                     if ($capacity -lt 1) { break }
                     if (-not $target.IsProtected -and (Test-DedupCanHardlink -Survivor $canonical -Target $target)) {
                         ConvertTo-DedupPlanRow -Group $group -Survivor $canonical -Target $target -Action HardlinkLocal
@@ -76,7 +76,7 @@ function Get-DedupActionPlan {
         }
         $canonical = Select-DedupSurvivor -Entries $entries -KeepPolicy $KeepPolicy
         $capacity = 1023 - $canonical.LinkCount
-        foreach ($target in @($entries | Sort-Object Source, FullPath)) {
+        foreach ($target in @($entries | Sort-Object -Stable -Culture en-US -CaseSensitive -Property Source, FullPath)) {
             if ($target -eq $canonical -or $target.IsProtected) { continue }
             $action = $null
             if ($target.Source -eq 'Drive' -and $Strategy -in @('SmartTrash', 'TrashOnly')) {
