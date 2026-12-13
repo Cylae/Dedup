@@ -1,24 +1,30 @@
 {
   "schema_version": 1,
-  "phase": "discovery",
-  "branch": "autonomy/engineering-pass",
-  "baseline_commit": "68c40e7e05054e5858f9326a7a6312a212634941",
+  "phase": "bootstrap",
+  "branch": "autonomy/dedup-v3-verification",
+  "baseline_commit": "f8645d61890eac05c93fc47e57fbe4317090fb21",
   "stack": [
-    "PowerShell",
-    "C#",
-    "Win32",
-    "rclone",
-    "Pester"
+    "Windows 10.0.26300",
+    "PowerShell 7.6.7",
+    "C# Add-Type",
+    "NTFS",
+    "Robocopy",
+    "rclone fixture",
+    "Pester 5.9.2",
+    "PSScriptAnalyzer 1.25.0"
   ],
+  "mode": "brownfield",
+  "domain": "Read-only forensics, duplicate verification and reversible storage actions",
   "assignments": {
-    "orchestrator": "state, invariants, integration and certification",
-    "automation-gate": "clean-room gate and report",
-    "automation-ci": "hooks and Windows CI",
-    "defensive-review": "runtime and test findings"
+    "orchestrator": "Integration, gate, evidence and docs",
+    "native": "Windows virtual lab and runtime QA",
+    "scan": "Schema, security contracts and invariant review",
+    "audit": "Hooks, CI, independent gate QA"
   },
   "decisions": [
-    "Preserve the PowerShell module and its public commands.",
-    "Reuse the native NTFS and rclone fixtures on Windows.",
-    "Run live filesystem cases only against temporary fixtures."
-  ]
+    "Isolated cold Git archive, fresh pwsh processes and real NTFS in place of unavailable Windows VM management",
+    "Keep local state and lab logs out of git",
+    "Mark completed work only after independent verification"
+  ],
+  "retry_counters": "See backlog.json tasks[].retries"
 }

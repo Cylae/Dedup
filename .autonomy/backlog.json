@@ -6,9 +6,11 @@
       "title": "Inspect Windows host, module architecture and verification boundaries",
       "depends_on": [],
       "owner_agent": "orchestrator",
-      "acceptance_cmd": "git status --short --branch; pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
+      "acceptance_cmd": "git status --short --branch; Get-Module -ListAvailable Pester,PSScriptAnalyzer; Get-CimInstance Win32_LogicalDisk",
       "retries": 1,
-      "status": "IN_PROGRESS"
+      "status": "VERIFIED",
+      "reviewer": "scan",
+      "evidence": "Independent branch, 11-node DAG, ignored output, host tool and NTFS inspection."
     },
     {
       "id": "invariants",
@@ -16,7 +18,7 @@
       "depends_on": [
         "discovery"
       ],
-      "owner_agent": "orchestrator",
+      "owner_agent": "scan",
       "acceptance_cmd": "pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
       "retries": 1,
       "status": "IN_PROGRESS"
@@ -27,7 +29,7 @@
       "depends_on": [
         "discovery"
       ],
-      "owner_agent": "automation-gate",
+      "owner_agent": "orchestrator",
       "acceptance_cmd": "pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
       "retries": 1,
       "status": "IN_PROGRESS"
@@ -38,7 +40,7 @@
       "depends_on": [
         "gate"
       ],
-      "owner_agent": "automation-ci",
+      "owner_agent": "audit",
       "acceptance_cmd": "git diff --check; pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
       "retries": 1,
       "status": "IN_PROGRESS"
@@ -49,7 +51,7 @@
       "depends_on": [
         "invariants"
       ],
-      "owner_agent": "defensive-review",
+      "owner_agent": "native",
       "acceptance_cmd": "pwsh -NoProfile -File scripts/Test-Repository.ps1 -PesterOnly",
       "retries": 1,
       "status": "IN_PROGRESS"
@@ -59,7 +61,11 @@
       "title": "Verify a cold source checkout with clean Windows lab state",
       "depends_on": [
         "routines",
-        "forensics"
+        "forensics",
+        "contracts",
+        "lab",
+        "runtime",
+        "docs"
       ],
       "owner_agent": "orchestrator",
       "acceptance_cmd": "bash .autonomy/gatekeeper --clean-room",
@@ -76,6 +82,50 @@
       "acceptance_cmd": "git diff --check; git status --porcelain",
       "retries": 1,
       "status": "PENDING"
+    },
+    {
+      "id": "contracts",
+      "title": "Check manifest, CLI and schema compatibility, dependency pins and secret exposure",
+      "depends_on": [
+        "invariants"
+      ],
+      "owner_agent": "scan",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/Test-Contracts.ps1",
+      "retries": 0,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "lab",
+      "title": "Exercise compiled standalone in cold isolated NTFS sandbox, hostile inputs and concurrency",
+      "depends_on": [
+        "discovery"
+      ],
+      "owner_agent": "native",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/Test-Lab.ps1",
+      "retries": 0,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "runtime",
+      "title": "Verify v3 fixes including excluded executable roots, deterministic plan and restored peer graphs",
+      "depends_on": [
+        "forensics"
+      ],
+      "owner_agent": "orchestrator",
+      "acceptance_cmd": "pwsh -NoProfile -File scripts/Test-Repository.ps1 -PesterOnly",
+      "retries": 0,
+      "status": "IN_PROGRESS"
+    },
+    {
+      "id": "docs",
+      "title": "Document ADRs, safety limits, verification and operating procedures",
+      "depends_on": [
+        "gate"
+      ],
+      "owner_agent": "orchestrator",
+      "acceptance_cmd": "pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast",
+      "retries": 0,
+      "status": "IN_PROGRESS"
     }
   ]
 }

@@ -1,7 +1,7 @@
-# Resume the engineering pass
+# Resume the Windows verification pass
 
-Use `git status --short --branch` to confirm the checkout, then read `backlog.json` in dependency order. `state.json` records the baseline and the scope of each workstream. `../PROGRESS.md` records verified milestones.
+Read state.json for the active branch and assignments and backlog.json for dependencies and acceptance commands. Use git status before editing. The baseline is the commit at the start of the autonomous directive. Preserve any concurrent user work.
 
-Record new findings in the backlog before making changes and retain the failing command and observed result in the progress record. Mark a task verified after an independent check. Run the full gate on a clean commit. The gate writes `last_report.json` in this directory.
+The current host provides Windows PowerShell Core, Pester 5.9.2, PSScriptAnalyzer 1.25.0, Git for Windows and the .NET Framework compiler. No guest manager is available. The lab uses isolated pwsh processes and an extracted Git tree on native NTFS.
 
-The project requires Windows and PowerShell 7.4 or later. The fixture suite uses temporary local files, real Win32 and Robocopy operations, and a compiled rclone process fixture. Hosted Windows provides a separate machine for CI.
+The orchestrator owns backlog updates. Report failed commands and independent verification to the orchestrator. Run the clean-room gate on a clean commit before writing DONE.json. Keep transient output in logs and last_report.json.

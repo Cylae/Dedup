@@ -2,3 +2,4 @@
 /TestResults/
 /.autonomy/logs/
 /.autonomy/last_report.json
+/.autonomy/cache/
