@@ -1,3 +1,31 @@
+function ConvertFrom-DedupDriveObject {
+    param([Parameter(Mandatory)][string]$Json)
+
+    # Keep path and ID strings literal, including names formatted like ISO timestamps.
+    # PowerShell 7.4 ConvertFrom-Json coerces those strings to DateTime.
+    $document = [Text.Json.JsonDocument]::Parse($Json)
+    try {
+        $item = @{}
+        foreach ($field in $document.RootElement.EnumerateObject()) {
+            switch ($field.Name) {
+                { $_ -in 'Path','ID','OrigID','ModTime' } { $item.Add($field.Name, $field.Value.GetString()) }
+                'IsDir' { $item.Add('IsDir', $field.Value.GetBoolean()) }
+                'Size' { $item.Add('Size', $field.Value.GetInt64()) }
+                'Hashes' {
+                    $hashes = @{}
+                    foreach ($digest in $field.Value.EnumerateObject()) {
+                        # rclone uses md5 and sha256. Also accept legacy MD5 and SHA-256.
+                        $key = $digest.Name.Replace('-', '')
+                        if ($key -in 'MD5','SHA256') { $hashes.Add($key, $digest.Value.GetString()) }
+                    }
+                    $item.Add('Hashes', $hashes)
+                }
+            }
+        }
+        return $item
+    } finally { $document.Dispose() }
+}
+
 function ConvertTo-DedupDriveEntry {
     [CmdletBinding()]
     param(
@@ -6,7 +34,7 @@ function ConvertTo-DedupDriveEntry {
         [string[]] $ProtectedPaths = @()
     )
 
-    if ($Item['IsDir'] -ne $false -or [string]::IsNullOrWhiteSpace($Item['ID']) -or $Item['OrigID']) { return }
+    if ($Item['IsDir'] -isnot [bool] -or $Item['IsDir'] -or [string]::IsNullOrWhiteSpace($Item['ID']) -or $Item['OrigID']) { return }
     $size = 0L
     if (-not [long]::TryParse([string]$Item['Size'], [ref]$size) -or $size -lt 0) { return }
     $modified = [DateTimeOffset]::MinValue
@@ -18,8 +46,8 @@ function ConvertTo-DedupDriveEntry {
     if ($hashes -isnot [System.Collections.IDictionary]) { return }
     $md5 = [string]$hashes['MD5']
     $sha256 = [string]($hashes['SHA-256'] ?? $hashes['SHA256'])
-    if ($md5 -notmatch '^[0-9a-f]{32}$') { $md5 = '' }
-    if ($sha256 -notmatch '^[0-9a-f]{64}$') { $sha256 = '' }
+    if ($md5 -and $md5 -notmatch '\A[0-9a-f]{32}\z') { return }
+    if ($sha256 -and $sha256 -notmatch '\A[0-9a-f]{64}\z') { return }
     if (-not ($sha256 -or $md5)) { return }
     [pscustomobject]@{
         Source = 'Drive'
@@ -57,7 +85,7 @@ function Get-DedupDriveInventory {
     )
 
     $root = Normalize-DedupPath -Path $Remote -Source Drive
-    Assert-DedupDriveBackend -Path $root -CancellationToken $CancellationToken
+    Assert-DedupDriveBackend -Path $root -CancellationToken $CancellationToken -TimeoutSeconds ([Math]::Min(120, $TimeoutSeconds))
     $prefix = if ($root.EndsWith(':', [StringComparison]::Ordinal)) { $root } else { "$root/" }
     $connectionPath = ConvertTo-DedupDriveConnectionPath -Path $root
     $arguments = @('lsjson', $connectionPath, '--recursive', '--files-only', '--fast-list', '--hash',

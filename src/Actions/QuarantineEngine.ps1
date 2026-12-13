@@ -1,3 +1,8 @@
+function Get-DedupQuarantineRoot {
+    param([Parameter(Mandatory)][string]$VolumeRoot)
+    return [IO.Path]::Combine($VolumeRoot, '_DedupMaster_Quarantine')
+}
+
 function Get-DedupQuarantinePath {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -12,7 +17,7 @@ function Get-DedupQuarantinePath {
         $relative -match '^_DedupMaster_Quarantine(?:\\|$)' -or [IO.Path]::IsPathRooted($relative)) {
         throw "SAFETY_ABORT: No safe quarantine path for '$normal'."
     }
-    return [IO.Path]::Combine($VolumeRoot, '_DedupMaster_Quarantine', $SessionStamp, $relative)
+    return [IO.Path]::Combine((Get-DedupQuarantineRoot $VolumeRoot), $SessionStamp, $relative)
 }
 
 function Enter-DedupMutation {
@@ -114,7 +119,7 @@ function Restore-DedupQuarantine {
     param(
         [string]$ManifestPath,
         [guid[]]$OperationId,
-        [string]$StateDirectory = (Get-DedupStateDirectory),
+        [string]$StateDirectory,
         [string[]]$CustomCloudExclusions,
         [switch]$List,
         [switch]$Live,
@@ -126,10 +131,10 @@ function Restore-DedupQuarantine {
     if ($alternate -and ($List -or !$ManifestPath -or !$OperationId -or $OperationId.Count -ne 1 -or $OperationId[0] -eq [guid]::Empty)) {
         throw 'RestorePath requires a manifest and one nonempty OperationId.'
     }
-    if (-not $PSBoundParameters.ContainsKey('CustomCloudExclusions')) {
-        $CustomCloudExclusions = (Get-DedupConfig -StateDirectory $StateDirectory).CustomCloudExclusions
-    }
+    $config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions
+    $CustomCloudExclusions = @($config.CustomCloudExclusions) + @($CustomCloudExclusions | Where-Object { $_ })
     $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
+    Assert-DedupStateScope -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     if ($List -or -not $ManifestPath) { return Get-DedupQuarantineManifest -StateDirectory $StateDirectory -CloudRoots $cloudRoots }
     $execute = !$WhatIfPreference -and (Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken RESTORE)
     $ManifestPath = Resolve-DedupLocalSafePath -Path $ManifestPath -CloudRoots $cloudRoots
@@ -142,8 +147,7 @@ function Restore-DedupQuarantine {
     try {
     $records = @(Read-DedupWal -Path $ManifestPath)
     $wal = if ($execute) { New-DedupWal -StateDirectory $StateDirectory }
-    $latest = @{}
-    foreach ($record in $records) { $latest[$record.OperationId] = $record.Phase }
+    $latest = Get-DedupWalPhase -Records $records
     $intents = @($records | Where-Object {
         $_.Phase -eq 'INTENT' -and $_.Action -in @('QuarantineLocal', 'MigrateFolder', 'PurgeDriveFsCache', 'HardlinkLocal') -and
         (-not $OperationId -or [guid]$_.OperationId -in $OperationId)
@@ -164,6 +168,13 @@ function Restore-DedupQuarantine {
         $quarantine = if ($isHardlink) { [string]$intent.BackupPath } else { [string]$intent.QuarantinePath }
         $isDirectory = $intent.Action -in @('MigrateFolder', 'PurgeDriveFsCache')
         try {
+            if ($phase -in 'FAILED','ABORTED') {
+                throw "The recorded operation ended in $phase. Inspect any retained backup manually."
+            }
+            if (![IO.Path]::IsPathFullyQualified($source) -or ![IO.Path]::IsPathFullyQualified($quarantine) -or
+                (Normalize-DedupPath $source) -cne $source -or (Normalize-DedupPath $quarantine) -cne $quarantine) {
+                throw 'Expected absolute, normalized journal paths.'
+            }
             # An alternate restore only uses the original path to verify the journal layout.
             if ($alternate -and $source) { $source = Normalize-DedupPath -Path $source }
             if (-not $source -or -not $quarantine -or
@@ -175,7 +186,7 @@ function Restore-DedupQuarantine {
                 $destination = Resolve-DedupLocalSafePath -Path $RestorePath -CloudRoots $cloudRoots -AllowMissing
                 $volume = [IO.Path]::GetPathRoot($quarantine)
                 if (!$destination -or [IO.Path]::GetPathRoot($destination) -ne $volume -or
-                    (Test-DedupPathPrefix -Path $destination -Prefix ([IO.Path]::Combine($volume, '_DedupMaster_Quarantine')))) {
+                    (Test-DedupPathPrefix -Path $destination -Prefix (Get-DedupQuarantineRoot $volume))) {
                     throw 'RestorePath must be a safe path on the same volume outside quarantine.'
                 }
             }
@@ -197,10 +208,10 @@ function Restore-DedupQuarantine {
                 }
                 else {
                     $root = [DedupMaster.Native.DedupNativeV3]::GetVolumeRoot($quarantine)
-                    $relative = [IO.Path]::GetRelativePath($root, $quarantine)
-                    $parts = $relative.Split('\', 3)
-                    if ($parts.Length -ne 3 -or $parts[0] -ne '_DedupMaster_Quarantine' -or
-                        (Get-DedupQuarantinePath -Path $source -SessionStamp $parts[1] -VolumeRoot $root) -ne $quarantine) {
+                    $relative = [IO.Path]::GetRelativePath((Get-DedupQuarantineRoot $root), $quarantine)
+                    $parts = $relative.Split('\', 2)
+                    if ($parts.Length -ne 2 -or $parts[0] -notmatch '^[0-9A-Za-z_-]+$' -or
+                        (Get-DedupQuarantinePath -Path $source -SessionStamp $parts[0] -VolumeRoot $root) -ne $quarantine) {
                         throw 'The journal path does not match the same-volume quarantine layout.'
                     }
                 }
@@ -211,7 +222,7 @@ function Restore-DedupQuarantine {
                         throw 'Quarantined directory inode differs from the journal.'
                     }
                     $migration = $intent.Action -eq 'MigrateFolder'
-                    $tree = Get-DedupTreeEvidence -Path $quarantine -CloudRoots $cloudRoots -AllowJunctions:$migration -RejectNamedStreams:$migration
+                    $tree = Get-DedupTreeEvidence -Path $quarantine -CloudRoots $cloudRoots -AllowJunctions:$migration -RejectNamedStreams
                     if ($tree.Digest -ne $intent.TreeSha256) { throw 'Quarantined directory checksum differs from the journal.' }
                 }
                 else {
@@ -247,7 +258,7 @@ function Restore-DedupQuarantine {
                             }
                             [DedupMaster.Native.DedupNativeV3]::MoveDirectory($quarantine, $source, $directoryInode)
                             try {
-                                $restored = Get-DedupTreeEvidence -Path $source -CloudRoots $cloudRoots -AllowJunctions:$migration -RejectNamedStreams:$migration
+                                $restored = Get-DedupTreeEvidence -Path $source -CloudRoots $cloudRoots -AllowJunctions:$migration -RejectNamedStreams
                                 if ($restored.Digest -ne $intent.TreeSha256) { throw 'Restored directory differs from the journal.' }
                             }
                             catch {
@@ -287,21 +298,25 @@ function Restore-DedupQuarantine {
 }
 
 function Invoke-DedupRecycleStagedFile {
-    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'Algorithm', Justification = 'The algorithm is consumed by the synchronous journal operation closure.')]
     param(
         [Parameter(Mandatory)]$Wal,
         [Parameter(Mandatory)][Collections.IDictionary]$QuarantineRecord,
         [Parameter(Mandatory)]$Survivor,
         [Parameter(Mandatory)]$Target,
-        [Parameter(Mandatory)][string]$Algorithm
+        [Parameter(Mandatory)][string]$Algorithm,
+        [string[]]$CloudRoots,
+        [Parameter(Mandatory)]$Memo
     )
 
     $staged = $QuarantineRecord.QuarantinePath
+    $evidence = @{ Entry = $Survivor; Algorithm = $Algorithm }
+    $localLease = @{ CloudRoots = $CloudRoots; Memo = $Memo }
     $record = [ordered]@{
         OperationId = [guid]::NewGuid().ToString()
         OriginalOperationId = $QuarantineRecord.OperationId
         Action = 'RecycleLocal'
         SourcePath = $staged
+        TargetPath = $staged
         OriginalPath = $QuarantineRecord.SourcePath
         SurvivorPath = $Survivor.FullPath
         QuarantinePath = $staged
@@ -313,7 +328,12 @@ function Invoke-DedupRecycleStagedFile {
     try {
         Invoke-DedupJournaledOperation -Wal $Wal -Record $record -Operation {
             if ($Survivor.Source -eq 'Drive') {
-                Assert-DedupRemoteEvidence -Entry $Survivor -Algorithm $Algorithm
+                Assert-DedupRemoteEvidence @evidence
+            } else {
+                [void](Open-DedupLocalEvidence @evidence @localLease)
+            }
+            if (!(Test-DedupLocalPath -Path $staged -CloudRoots $CloudRoots)) {
+                throw 'SAFETY_ABORT_DRIFT: Staged recycle path is missing or unsafe.'
             }
             [DedupMaster.Native.DedupRecycleBin]::RecycleStagedPath(
                 $staged, $Target.SHA256, $Target.InodeKey, $Target.LastWriteTimeUtcTicks
@@ -322,7 +342,10 @@ function Invoke-DedupRecycleStagedFile {
         return [pscustomobject]$record
     }
     catch {
-        if (-not (Test-DedupOccupiedPath -Path $staged)) { throw }
+        # A Shell refusal can leave a verified file safely staged. A drift or WAL
+        # failure invalidates the batch and must reach the caller immediately.
+        if ($record.Phase -ne 'FAILED' -or $_.Exception.Message -match 'SAFETY_ABORT' -or
+            -not (Test-DedupOccupiedPath -Path $staged)) { throw }
         return [pscustomobject]$record
     }
 }

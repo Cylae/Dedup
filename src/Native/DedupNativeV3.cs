@@ -16,7 +16,10 @@ namespace DedupMaster.Native
         private const uint GenericRead = 0x80000000;
         private const uint DeleteAccess = 0x00010000;
         private const uint ReadAttributes = 0x80;
+        private const uint WriteAttributes = 0x100;
+        private const uint TraverseDirectory = 0x20;
         private const uint ShareRead = 1;
+        private const uint ShareWrite = 2;
         private const uint ShareAll = 7;
         private const uint OpenExisting = 3;
         private const uint OpenReparsePoint = 0x00200000;
@@ -98,6 +101,9 @@ namespace DedupMaster.Native
         private static extern bool CreateHardLinkW(string newPath, string existingPath, IntPtr security);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass, IntPtr data, uint length);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int informationClass,
+            ref FileBasicInfo data, uint length);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr FindFirstStreamW(string path, int level, out StreamData data, uint flags);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -169,6 +175,8 @@ namespace DedupMaster.Native
             string root = Path.GetPathRoot(clean);
             if (clean.Substring(root.Length).IndexOf(':') >= 0)
                 throw new ArgumentException("Alternate streams are not accepted as paths.", nameof(path));
+            if (clean.AsSpan().IndexOfAny("*?<>\"|") >= 0)
+                throw new ArgumentException("Wildcard or ambiguous Windows path.", nameof(path));
             return clean.StartsWith(@"\\") ? @"\\?\UNC\" + clean.Substring(2) : @"\\?\" + clean;
         }
 
@@ -184,7 +192,7 @@ namespace DedupMaster.Native
 
         public static FileMetadata GetMetadata(string path)
         {
-            string full = LongPath(path);
+            string full = Path.TrimEndingDirectorySeparator(LongPath(path));
             string clean = StripPrefix(full);
             if (String.Equals(Path.GetPathRoot(clean), clean, StringComparison.OrdinalIgnoreCase))
             {
@@ -211,6 +219,14 @@ namespace DedupMaster.Native
         {
             if (!GetFileInformationByHandle(handle, out FileInfo info)) throw Win32("GetFileInformationByHandle", path);
             return info;
+        }
+
+        public static void AssertSingleLink(SafeFileHandle handle)
+        {
+            ArgumentNullException.ThrowIfNull(handle);
+            FileInfo info = ReadInfo(handle, "open file");
+            if (info.Links != 1 || (info.Attributes & (UnsafeAttributes | DirectoryAttribute)) != 0)
+                throw new IOException("SAFETY_ABORT: Expected an ordinary, non-cloud file with exactly one link.");
         }
 
         private static FileIdentity ReadIdentity(SafeFileHandle handle, string path)
@@ -256,6 +272,8 @@ namespace DedupMaster.Native
         public static FileIdentity GetIdentity(string path)
         {
             string full = LongPath(path);
+            using var guard = new DirectoryGuards();
+            guard.HoldParents(full);
             using (SafeFileHandle handle = OpenFile(full, ReadAttributes, ShareAll))
                 return ReadIdentity(handle, full);
         }
@@ -263,7 +281,10 @@ namespace DedupMaster.Native
         public static string[] GetHardlinkPaths(string path)
         {
             string full = LongPath(path);
-            FileIdentity identity = GetIdentity(full);
+            using var guard = new DirectoryGuards();
+            guard.HoldParents(full);
+            using var handle = OpenFile(full, ReadAttributes, ShareAll);
+            FileIdentity identity = ReadIdentity(handle, full);
             if (identity.NumberOfLinks <= 1) return new[] { StripPrefix(full) };
             var names = new List<string>();
             var name = new StringBuilder(32768);
@@ -307,18 +328,7 @@ namespace DedupMaster.Native
                 foreach (string directory in parents)
                 {
                     if (handles.ContainsKey(directory)) continue;
-                    SafeFileHandle handle = CreateFileW(LongPath(directory), ReadAttributes, ShareRead, IntPtr.Zero,
-                        OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
-                    if (handle.IsInvalid)
-                    {
-                        Win32Exception error = Win32("Guard directory", directory);
-                        handle.Dispose();
-                        throw error;
-                    }
-                    handles.Add(directory, handle);
-                    uint attributes = ReadInfo(handle, directory).Attributes;
-                    if ((attributes & (UnsafeAttributes | DirectoryAttribute)) != DirectoryAttribute)
-                        throw new IOException($"Unsafe ancestor: {directory}");
+                    handles.Add(directory, OpenDirectory(LongPath(directory), ReadAttributes));
                 }
             }
 
@@ -336,13 +346,14 @@ namespace DedupMaster.Native
             internal SafeFileHandle Handle { get; }
             public FileIdentity Identity { get; }
 
-            internal FileLease(string full, bool deleteAccess)
+            internal FileLease(string full, bool deleteAccess, bool writeAttributes = false)
             {
                 path = full;
                 try
                 {
                     guards.HoldParents(path);
-                    Handle = OpenFile(path, GenericRead | (deleteAccess ? DeleteAccess : 0), ShareRead);
+                    Handle = OpenFile(path, GenericRead | (deleteAccess ? DeleteAccess : 0) |
+                        (writeAttributes ? WriteAttributes : 0), ShareRead);
                     Identity = ReadIdentity(Handle, path);
                     stream = new FileStream(Handle, FileAccess.Read, 1, false);
                 }
@@ -385,16 +396,22 @@ namespace DedupMaster.Native
                         if (stream.ReadByte() != -1) throw new IOException($"File grew during hashing: {path}");
                     }
                     cancellationToken.ThrowIfCancellationRequested();
-                    FileInfo current = ReadInfo(Handle, path);
-                    if (Ticks(current.Write) != Identity.LastWriteTimeUtcTicks ||
-                        Combine(current.SizeHigh, current.SizeLow) != Identity.SizeBytes ||
-                        (current.Attributes & UnsafeAttributes) != 0)
-                        throw new IOException($"File changed during hashing: {path}");
+                    VerifyMetadata();
                     string digest = Convert.ToHexString(sha.GetHashAndReset());
                     return new FileHashes { Identity = Identity, QuickHash = quick ? digest : null,
                         SHA256 = sample ? null : digest, MD5 = sample ? null : Convert.ToHexString(md5.GetHashAndReset()) };
                 }
                 finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+            }
+
+            internal void VerifyMetadata(uint? expectedLinks = null)
+            {
+                FileInfo current = ReadInfo(Handle, path);
+                if (Ticks(current.Write) != Identity.LastWriteTimeUtcTicks ||
+                    Combine(current.SizeHigh, current.SizeLow) != Identity.SizeBytes ||
+                    (current.Attributes & (UnsafeAttributes | DirectoryAttribute)) != 0 ||
+                    (expectedLinks.HasValue && current.Links != expectedLinks.Value))
+                    throw new IOException($"SAFETY_ABORT_DRIFT: File metadata or link count changed: {path}");
             }
 
             public void Dispose()
@@ -414,11 +431,12 @@ namespace DedupMaster.Native
             using (FileLease lease = OpenVerifiedFile(path)) return lease.Hash(quick, cancellationToken);
         }
 
-        private static void RequireDigest(FileLease lease, string sha256, string inode)
+        private static void RequireDigest(FileLease lease, string sha256, string inode, long? expectedTicks)
         {
             if (String.IsNullOrEmpty(sha256) || (!String.IsNullOrEmpty(inode) && lease.Identity.InodeKey != inode) ||
+                (expectedTicks.HasValue && lease.Identity.LastWriteTimeUtcTicks != expectedTicks.Value) ||
                 !String.Equals(lease.Hash(false).SHA256, sha256, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("SAFETY_ABORT_DRIFT: File identity or SHA-256 changed.");
+                throw new IOException("SAFETY_ABORT_DRIFT: File identity, modification time or SHA-256 changed.");
         }
 
         private static void Rename(SafeFileHandle source, string destination)
@@ -460,19 +478,31 @@ namespace DedupMaster.Native
 
         public static void MoveVerifiedFile(string source, string destination, string expectedSha256, string expectedInodeKey,
             string[] expectedPeers)
+            => MoveVerifiedFile(source, destination, expectedSha256, expectedInodeKey, expectedPeers, null);
+
+        public static void MoveVerifiedFile(string source, string destination, string expectedSha256, string expectedInodeKey,
+            string[] expectedPeers, long? expectedLastWriteTicks)
         {
             string target = LongPath(destination);
             using var guard = new DirectoryGuards();
             guard.HoldParents(target);
             using var lease = new FileLease(LongPath(source), true);
-            RequireDigest(lease, expectedSha256, expectedInodeKey);
+            RequireDigest(lease, expectedSha256, expectedInodeKey, expectedLastWriteTicks);
             RequirePeerPaths(source, expectedPeers);
+            lease.VerifyMetadata(lease.Identity.NumberOfLinks);
             Rename(lease.Handle, target);
         }
 
         private static SafeFileHandle OpenDirectory(string path, uint access)
         {
-            SafeFileHandle handle = CreateFileW(path, access, ShareRead, IntPtr.Zero,
+            // Recall-on-open can be visible only in the directory enumeration result.
+            FileMetadata metadata = GetMetadata(path);
+            if (IsUnsafe(metadata.Attributes, metadata.ReparseTag) || (metadata.Attributes & DirectoryAttribute) == 0)
+                throw new IOException($"Unsafe directory: {path}");
+            // A metadata-only handle does not participate in NTFS sharing checks.
+            // TRAVERSE pins the name without requesting list access on this handle.
+            // Renaming a child needs shared write access to its parent, but not shared delete.
+            SafeFileHandle handle = CreateFileW(path, access | TraverseDirectory, ShareRead | ShareWrite, IntPtr.Zero,
                 OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
             if (handle.IsInvalid)
             {
@@ -565,15 +595,43 @@ namespace DedupMaster.Native
             finally { Marshal.FreeHGlobal(data); }
         }
 
-        public static bool HasNamedStreams(string path)
+        private static void SetAttributes(SafeFileHandle handle, string path, uint attributes)
+        {
+            // Zero timestamps preserve the existing values. A zero attribute mask
+            // means no change, so use NORMAL when the last flag is cleared.
+            var basic = new FileBasicInfo { FileAttributes = attributes == 0 ? (uint)FileAttributes.Normal : attributes };
+            if (!SetFileInformationByHandle(handle, FileBasicInfoClass, ref basic, (uint)Marshal.SizeOf<FileBasicInfo>()))
+                throw Win32("SetFileInformationByHandle(FileBasicInfo)", path);
+        }
+
+        private static void RemoveSoleBackup(SafeFileHandle handle, string backup)
+        {
+            FileInfo current = ReadInfo(handle, backup);
+            if (current.Links != 1 || (current.Attributes & UnsafeAttributes) != 0)
+                throw new IOException("SAFETY_ABORT_DRIFT: The backup gained a peer or became unsafe.");
+            const uint flags = (uint)(FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System);
+            bool change = (current.Attributes & flags) != 0;
+            if (change) SetAttributes(handle, backup, current.Attributes & ~flags);
+            try { RemoveLink(handle, backup); }
+            catch
+            {
+                if (change) SetAttributes(handle, backup, current.Attributes);
+                throw;
+            }
+        }
+
+        public static bool HasNamedStreams(string path) => HasNamedStreams(path, false);
+
+        private static bool HasNamedStreams(string path, bool requireNtfs)
         {
             path = LongPath(path);
             IntPtr search = FindFirstStreamW(path, 0, out StreamData data, 0);
             if (search == InvalidHandle)
             {
                 int error = Marshal.GetLastWin32Error();
-                // ERROR_INVALID_PARAMETER also identifies volumes without named stream support.
-                if (error == 38 || error == 87) return false;
+                // ERROR_INVALID_PARAMETER can indicate a volume without stream support.
+                // A failed enumeration on an NTFS hardlink candidate is never proof of absence.
+                if (error == 38 || (error == 87 && !requireNtfs)) return false;
                 throw Win32("FindFirstStream", path);
             }
             try
@@ -614,13 +672,20 @@ namespace DedupMaster.Native
 
         public static void ReplaceWithHardlinkAtomic(string duplicate, string canonical, string backupPath,
             string expectedSha256, string expectedDuplicateInode, string expectedCanonicalInode, string[] expectedCanonicalPeers)
+            => ReplaceWithHardlinkAtomic(duplicate, canonical, backupPath, expectedSha256, expectedDuplicateInode,
+                expectedCanonicalInode, expectedCanonicalPeers, null, null);
+
+        public static void ReplaceWithHardlinkAtomic(string duplicate, string canonical, string backupPath,
+            string expectedSha256, string expectedDuplicateInode, string expectedCanonicalInode, string[] expectedCanonicalPeers,
+            long? expectedDuplicateTicks, long? expectedCanonicalTicks)
             => ReplaceWithHardlinkCore(duplicate, canonical, backupPath, expectedSha256, expectedDuplicateInode,
-                expectedCanonicalInode, expectedCanonicalPeers,
+                expectedCanonicalInode, expectedCanonicalPeers, expectedDuplicateTicks, expectedCanonicalTicks,
                 (newPath, existingPath) => CreateHardLinkW(newPath, existingPath, IntPtr.Zero));
 
         private static void ReplaceWithHardlinkCore(string duplicate, string canonical, string backupPath,
             string expectedSha256, string expectedDuplicateInode, string expectedCanonicalInode,
-            string[] expectedCanonicalPeers, Func<string, string, bool> createLink)
+            string[] expectedCanonicalPeers, long? expectedDuplicateTicks, long? expectedCanonicalTicks,
+            Func<string, string, bool> createLink)
         {
             string target = LongPath(duplicate);
             string survivor = LongPath(canonical);
@@ -631,21 +696,25 @@ namespace DedupMaster.Native
                 !String.Equals(Path.GetDirectoryName(target), Path.GetDirectoryName(backup), StringComparison.OrdinalIgnoreCase))
                 throw new IOException("SAFETY_ABORT: Hardlink paths must be distinct and the backup must be a sibling.");
 
-            using var original = new FileLease(target, true);
+            using var original = new FileLease(target, true, writeAttributes: true);
             using var keeper = new FileLease(survivor, false);
             string keeperInode = keeper.Identity.InodeKey;
             if (original.Identity.FileSystem != "NTFS" || keeper.Identity.FileSystem != "NTFS" ||
                 original.Identity.VolumeSerialNumber != keeper.Identity.VolumeSerialNumber ||
+                !String.Equals(original.Identity.VolumeRoot, keeper.Identity.VolumeRoot, StringComparison.OrdinalIgnoreCase) ||
                 original.Identity.InodeKey == keeperInode || keeper.Identity.NumberOfLinks >= 1023 ||
                 original.Identity.NumberOfLinks != 1)
                 throw new IOException("SAFETY_ABORT: Hardlink requires distinct NTFS inodes, a sole target link and a survivor below 1023 links.");
-            RequireDigest(original, expectedSha256, expectedDuplicateInode);
-            RequireDigest(keeper, expectedSha256, expectedCanonicalInode);
-            if (HasNamedStreams(target) || HasNamedStreams(survivor))
+            RequireDigest(original, expectedSha256, expectedDuplicateInode, expectedDuplicateTicks);
+            RequireDigest(keeper, expectedSha256, expectedCanonicalInode, expectedCanonicalTicks);
+            if (HasNamedStreams(target, true) || HasNamedStreams(survivor, true))
                 throw new IOException("SAFETY_ABORT: Alternate data stream on a hardlink candidate.");
-            if (!ReadEffectiveSecurity(original.Handle).AsSpan().SequenceEqual(ReadEffectiveSecurity(keeper.Handle)))
+            byte[] expectedSecurity = ReadEffectiveSecurity(original.Handle);
+            if (!expectedSecurity.AsSpan().SequenceEqual(ReadEffectiveSecurity(keeper.Handle)))
                 throw new IOException("SAFETY_ABORT: Hardlink candidates have different owners, groups, or access rules.");
             RequirePeerPaths(survivor, expectedCanonicalPeers);
+            keeper.VerifyMetadata(keeper.Identity.NumberOfLinks);
+            original.VerifyMetadata(1);
             Rename(original.Handle, backup);
             bool created = false;
             try
@@ -656,7 +725,15 @@ namespace DedupMaster.Native
                     throw new IOException("Hardlink verification did not match the canonical inode.");
                 RequirePeerPaths(survivor, expectedCanonicalPeers, target);
                 RequirePeerPaths(backup, new[] { backup });
-                RemoveLink(original.Handle, backup);
+                // Sharing protects the unnamed data stream, not all NTFS metadata or alternate streams.
+                // The old inode is still recoverable here, so reject concurrent edits before unlinking it.
+                if (HasNamedStreams(backup, true) || HasNamedStreams(survivor, true) ||
+                    !expectedSecurity.AsSpan().SequenceEqual(ReadEffectiveSecurity(original.Handle)) ||
+                    !expectedSecurity.AsSpan().SequenceEqual(ReadEffectiveSecurity(keeper.Handle)))
+                    throw new IOException("SAFETY_ABORT_DRIFT: Alternate streams or access rules changed during hardlink replacement.");
+                keeper.VerifyMetadata(keeper.Identity.NumberOfLinks + 1);
+                original.VerifyMetadata(1);
+                RemoveSoleBackup(original.Handle, backup);
             }
             catch (Exception operationError)
             {

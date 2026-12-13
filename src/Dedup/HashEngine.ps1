@@ -5,6 +5,33 @@ function Get-DedupFileDigest {
     return [DedupMaster.Native.DedupNativeV3]::HashFile($Path, $false)
 }
 
+function Get-DedupHashSchedule {
+    param([AllowEmptyCollection()][object[]]$Drives)
+
+    $byLetter = @{}
+    $queues = [ordered]@{}
+    $fallback = [pscustomobject]@{
+        Threshold = 1; Active = 0; Pending = [Collections.Generic.Queue[object]]::new()
+    }
+    $queues['unknown'] = $fallback
+    foreach ($drive in $Drives) {
+        if (!$drive.DriveLetter -or $null -eq $drive.DiskNumber) { continue }
+        $disk = "disk:$($drive.DiskNumber)"
+        $solidState = $drive.MediaType -eq 'SSD' -or ($drive.BusType -eq 'NVMe' -and $drive.MediaType -ne 'HDD')
+        $threshold = if ($solidState) { 4 } else { 1 }
+        if (!$queues.Contains($disk)) {
+            $queues[$disk] = [pscustomobject]@{
+                Threshold = $threshold; Active = 0; Pending = [Collections.Generic.Queue[object]]::new()
+            }
+        } else {
+            # Every partition on the same disk shares the most conservative limit.
+            $queues[$disk].Threshold = [Math]::Min($queues[$disk].Threshold, $threshold)
+        }
+        $byLetter[([string]$drive.DriveLetter).TrimEnd(':')] = $queues[$disk]
+    }
+    return [pscustomobject]@{ ByLetter = $byLetter; Queues = $queues; Fallback = $fallback }
+}
+
 function Invoke-DedupHashWork {
     [CmdletBinding()]
     param(
@@ -17,11 +44,9 @@ function Invoke-DedupHashWork {
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
-    $byLetter = @{}
-    foreach ($drive in $Drives) {
-        if ($drive.DriveLetter) { $byLetter[([string]$drive.DriveLetter).TrimEnd(':')] = $drive }
-    }
-    $queues = [ordered]@{}
+    if (!$Entries) { return }
+    $schedule = Get-DedupHashSchedule -Drives $Drives
+    $queues = $schedule.Queues
     $remaining = 0
     foreach ($entry in $Entries) {
         $CancellationToken.ThrowIfCancellationRequested()
@@ -46,23 +71,8 @@ function Invoke-DedupHashWork {
             }
         }
         $root = [System.IO.Path]::GetPathRoot($entry.FullPath)
-        $drive = $byLetter[$root.TrimEnd('\', ':')]
-        $disk = 'unknown'
-        $threshold = 1
-        if ($drive -and $null -ne $drive.DiskNumber) {
-            $disk = "disk:$($drive.DiskNumber)"
-            if ([string]$drive.MediaType -eq 'SSD' -or [string]$drive.BusType -eq 'NVMe') { $threshold = 4 }
-        }
-        if (-not $queues.Contains($disk)) {
-            $queues[$disk] = [pscustomobject]@{
-                Threshold = $threshold
-                Active = 0
-                Pending = [Collections.Generic.Queue[object]]::new()
-            }
-        } else {
-            $queues[$disk].Threshold = [Math]::Min($queues[$disk].Threshold, $threshold)
-        }
-        $queues[$disk].Pending.Enqueue([pscustomobject]@{ Entry = $entry; CacheKey = $cacheKey; Queue = $queues[$disk] })
+        $queue = $schedule.ByLetter[$root.TrimEnd('\', ':')] ?? $schedule.Fallback
+        $queue.Pending.Enqueue([pscustomobject]@{ Entry = $entry; CacheKey = $cacheKey; Queue = $queue })
         $remaining++
     }
     if ($remaining -eq 0) { return }

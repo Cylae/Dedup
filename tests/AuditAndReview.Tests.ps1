@@ -20,10 +20,85 @@ Describe 'Read-only storage audit' {
         $report.Keys | Should -Contain 'Topology'
         $report.Keys | Should -Contain 'Smart'
         $report.Keys | Should -Contain 'Level1Roots'
+        $report.Topology.Keys | Should -Contain 'LogicalVolumes'
+        $report.Topology.Keys | Should -Contain 'PhysicalDisks'
+        $report.Topology.Keys | Should -Contain 'Partitions'
+        $report.VolumeServices.Keys | Should -Contain 'Trim'
+        $report.Overhead.Keys | Should -Contain 'DriveFs'
+        foreach ($listing in $report.Level1Roots) {
+            $volume = @($report.Topology.LogicalVolumes | Where-Object { "$($_.DriveLetter):\" -eq $listing.Root })
+            $volume.Count | Should -Be 1
+            $volume[0].IsCloud | Should -BeFalse
+            $volume[0].DriveType | Should -Be 3
+        }
         $text = $strictUtf8.GetString([IO.File]::ReadAllBytes($result.TextPath))
         $text | Should -Match 'Windows Storage Audit'
         $text | Should -Match 'Logical-to-physical topology'
         $text | Should -Match 'Google DriveFS content caches'
+    }
+
+    It 'refuses a saved cloud report destination even when the caller provides different exclusions' {
+        $state = Join-Path $TestDrive 'audit-settings'
+        $excluded = Join-Path $TestDrive 'excluded-output'
+        [void][IO.Directory]::CreateDirectory($state)
+        $settings = @{ CustomCloudExclusions = @($excluded) }
+        [IO.File]::WriteAllText((Join-Path $state 'config.json'), ($settings | ConvertTo-Json))
+        { Invoke-StorageAudit -OutputDir $excluded -StateDirectory $state -CustomCloudExclusions (Join-Path $TestDrive 'other') } |
+            Should -Throw '*SAFETY_ABORT*safe local path*'
+        $excluded | Should -Not -Exist
+    }
+
+    It 'reports partition gaps without double-counting overlaps and distinguishes a RAW disk' {
+        InModuleScope DedupMasterPro {
+            $disk = [pscustomobject]@{
+                Number = 11; FriendlyName = 'Synthetic disk'; UniqueId = 'disk-11'; SerialNumber = '1234'
+                PartitionStyle = 'GPT'; BusType = 'USB'; HealthStatus = 'Healthy'
+                LogicalSectorSize = 512; PhysicalSectorSize = 4096; Size = 8MB; LargestFreeExtent = 1MB
+            }
+            $partitions = @(
+                [pscustomobject]@{ Offset = 1MB; Size = 3MB }
+                [pscustomobject]@{ Offset = 2MB; Size = 2MB }
+                [pscustomobject]@{ Offset = 5MB; Size = 2MB }
+            )
+            $usage = Get-DedupAuditDiskUsage -Disk $disk -Partitions $partitions
+            $usage.SectorFormat | Should -BeExactly '512e'
+            $usage.PartitionedBytes | Should -Be 5MB
+            ($usage.OutsidePartitionExtents.OffsetBytes -join ',') | Should -BeExactly '0,4194304,7340032'
+            $disk.PartitionStyle = 'RAW'
+            $disk.LogicalSectorSize = 4096
+            $usage = Get-DedupAuditDiskUsage -Disk $disk -Partitions @()
+            $usage.SectorFormat | Should -BeExactly '4Kn'
+            $usage.PartitionedBytes | Should -Be 0
+            $usage.OutsidePartitionExtents[0].SizeBytes | Should -Be 8MB
+        }
+    }
+
+    It 'retains SMART bridge type, ATA sector counts, NVMe counters and nonzero exit information' {
+        InModuleScope DedupMasterPro {
+            Mock Find-DedupSmartCtl { 'fixture-smartctl.exe' }
+            Mock Invoke-DedupAuditProcess {
+                $json = switch ($Arguments -join ' ') {
+                    '--scan-open -j' { '{"devices":[{"name":"/dev/sda","type":"sat"},{"name":"/dev/sdb","type":"sntjmicron"}]}' }
+                    '-a -j -d sat /dev/sda' { '{"ata_smart_attributes":{"table":[{"id":5,"raw":{"value":7}},{"id":197,"raw":{"value":1}},{"id":198,"raw":{"value":2}}]}}' }
+                    '-a -j -d sntjmicron /dev/sdb' { '{"nvme_smart_health_information_log":{"percentage_used":32,"media_errors":3,"temperature":47}}' }
+                    default { throw "Unexpected smartctl arguments $Arguments" }
+                }
+                [pscustomobject]@{ StdOut = $json; StdErr = ''; ExitCode = if ($Arguments -contains '/dev/sda') { 8 } else { 0 } }
+            }
+            (Get-DedupSmartCtlTelemetry -IsAdmin $false).Status | Should -BeExactly 'Elevation required'
+            Should -Invoke Invoke-DedupAuditProcess -Times 0 -Exactly
+            $probe = Get-DedupSmartCtlTelemetry -IsAdmin $true
+            $probe.Devices.Count | Should -Be 2
+            $probe.Devices[0].ExitCode | Should -Be 8
+            $probe.Devices[0].AtaReallocatedSectors | Should -Be 7
+            $probe.Devices[0].AtaPendingSectors | Should -Be 1
+            $probe.Devices[0].AtaOfflineUncorrectable | Should -Be 2
+            $probe.Devices[1].Type | Should -BeExactly 'sntjmicron'
+            $probe.Devices[1].NvmePercentageUsed | Should -Be 32
+            $probe.Devices[1].NvmeMediaErrors | Should -Be 3
+            $probe.Devices[1].TemperatureCelsius | Should -Be 47
+            Should -Invoke Invoke-DedupAuditProcess -Times 3 -Exactly
+        }
     }
 
     It 'returns the storage snapshot without creating reports when the launcher uses WhatIf' {
@@ -111,6 +186,26 @@ Describe 'Read-only storage audit' {
         { Invoke-DriveFsCacheTool -StateDirectory (Join-Path $TestDrive 'drivefs-error-state') -Live -ExecutionToken PURGE } |
             Should -Throw '*Cache discovery was incomplete*'
         Should -Invoke Get-DedupDriveFsCacheSetting -ModuleName DedupMasterPro -Times 2 -Exactly
+    }
+
+    It 'keeps configured cache protections and never contacts the client on a blocked purge' {
+        $root = Join-Path $TestDrive 'sandbox-client'
+        $cache = Join-Path $root '100/content_cache'
+        $state = Join-Path $TestDrive 'client-state'
+        $protected = Join-Path $cache 'pending.bin'
+        [void][IO.Directory]::CreateDirectory($cache)
+        [void][IO.Directory]::CreateDirectory($state)
+        [IO.File]::WriteAllText($protected, 'pending bytes')
+        [IO.File]::WriteAllText((Join-Path $state 'config.json'), (@{ ProtectedPaths = @($protected) } | ConvertTo-Json))
+        Mock Get-DedupDriveFsCacheSetting -ModuleName DedupMasterPro { $root }
+        Mock Get-DedupDriveFsProcess -ModuleName DedupMasterPro { throw 'Unexpected client access' }
+        $session = @{ ProtectedPaths = @(); CustomCloudExclusions = @() }
+        {
+            Invoke-DriveFsCacheTool -Live -ExecutionToken PURGE -StateDirectory $state -Config $session -ProtectedPaths (Join-Path $root 'other')
+        } | Should -Throw '*SAFETY_ABORT*protected path*'
+        Should -Invoke Get-DedupDriveFsProcess -ModuleName DedupMasterPro -Times 0 -Exactly
+        [IO.File]::ReadAllText($protected) | Should -BeExactly 'pending bytes'
+        (Join-Path $state 'manifests') | Should -Not -Exist
     }
 
     It 'captures separated process streams and applies the audit deadline' {

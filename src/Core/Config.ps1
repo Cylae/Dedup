@@ -1,13 +1,25 @@
 function Get-DedupStateDirectory {
-    param([string]$StateDirectory)
+    param([string]$StateDirectory, [string[]]$CloudRoots)
     if (!$StateDirectory) {
         $appData = [Environment]::GetFolderPath('LocalApplicationData')
         if (!$appData) { throw 'No LocalApplicationData directory is configured. Specify -StateDirectory.' }
         $StateDirectory = [IO.Path]::Combine($appData, 'DedupMaster')
     }
-    $safe = Resolve-DedupLocalSafePath -Path $StateDirectory -CloudRoots @(Get-DedupCloudRoots) -AllowMissing
+    if (!$PSBoundParameters.ContainsKey('CloudRoots')) { $CloudRoots = @(Get-DedupCloudRoots) }
+    $safe = Resolve-DedupLocalSafePath -Path $StateDirectory -CloudRoots $CloudRoots -AllowMissing
     if (!$safe) { throw "SAFETY_ABORT: State directory is on an excluded or unsafe path: $StateDirectory" }
     return $safe
+}
+
+function Assert-DedupStateScope {
+    param([string]$StateDirectory, [string[]]$CloudRoots)
+    $directory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $CloudRoots
+    foreach ($name in 'config.json','hash_cache.json','hash_cache.json.lock','last_scan_v3.json','manifests') {
+        $path = [IO.Path]::Combine($directory, $name)
+        if (!(Test-DedupLocalPath -Path $path -CloudRoots $CloudRoots -AllowMissing)) {
+            throw "SAFETY_ABORT: State path is excluded or unsafe: $path"
+        }
+    }
 }
 
 function Resolve-DedupOutputDirectory {
@@ -21,13 +33,15 @@ function Resolve-DedupOutputDirectory {
 }
 
 function Get-DedupConfig {
-    param([string]$StateDirectory)
+    param([string]$StateDirectory, [string[]]$CustomCloudExclusions)
     $defaults = [ordered]@{
         MinSizeMB = 1.0; KeepPolicy = 'LocalFirst'; LocalDeleteMode = 'Quarantine'
         ProtectedPaths = @(); ExcludedExtensions = @(); CustomCloudExclusions = @()
     }
-    $path = [IO.Path]::Combine((Get-DedupStateDirectory $StateDirectory), 'config.json')
-    if (!(Test-DedupLocalPath -Path $path -AllowMissing)) { throw "SAFETY_ABORT: Unsafe config path: $path" }
+    $roots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
+    $directory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $roots
+    $path = [IO.Path]::Combine($directory, 'config.json')
+    if (!(Test-DedupLocalPath -Path $path -CloudRoots $roots -AllowMissing)) { throw "SAFETY_ABORT: Unsafe config path: $path" }
     if ([IO.File]::Exists($path)) {
         $saved = Read-DedupJson -Path $path
         if ($saved -isnot [Collections.IDictionary]) { throw 'config.json must contain a JSON object.' }
@@ -95,7 +109,7 @@ function Save-DedupConfig {
 function Confirm-DedupExecution {
     param([switch]$Live, [string]$ExecutionToken, [Parameter(Mandatory)][string]$RequiredToken)
     if (!$Live -or $WhatIfPreference) { return $false }
-    if ($ExecutionToken -cne $RequiredToken) {
+    if (![string]::Equals($ExecutionToken, $RequiredToken, [StringComparison]::Ordinal)) {
         throw "SAFETY_ABORT: Live execution requires the exact token $RequiredToken."
     }
     return $true

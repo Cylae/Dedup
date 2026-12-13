@@ -26,6 +26,120 @@ BeforeAll {
 }
 
 Describe 'Guarded duplicate actions on NTFS' {
+    BeforeEach {
+        # Redirect only the location. All volume, path, hash, handle and WAL checks run unchanged.
+        Mock Get-DedupQuarantineRoot -ModuleName DedupMasterPro { Join-Path $TestDrive '_DedupMaster_Quarantine' }
+    }
+    It 'keeps an unrequested preflight entirely in memory and rejects a missing live token before export' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $state = Join-Path $fixture.Directory 'state'
+        $reports = Join-Path $fixture.Directory 'reports'
+        $params = @{ LocalPaths = $fixture.Directory; StateDirectory = $state; MinSizeMB = 0; AutoStrategy = 'QuarantineOnly' }
+        $result = Invoke-DedupAutoPilot @params
+        $result.Plan.Count | Should -Be 1
+        $result.PlanPath | Should -BeNullOrEmpty
+        { Invoke-DedupAutoPilot @params -Live -OutputDir $reports } | Should -Throw '*SAFETY_ABORT*'
+        $state | Should -Not -Exist
+        $reports | Should -Not -Exist
+    }
+
+    It 'preserves saved protections with additional CLI roots even for a scan created before the configuration' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $state = Join-Path $fixture.Directory 'state'
+        $scan = Invoke-DedupScan -LocalPaths $fixture.Directory -StateDirectory $state -MinSizeMB 0
+        $null = Invoke-DedupMaster -Mode Configure -StateDirectory $state -ProtectedPaths $fixture.Files[0] -Live -ExecutionToken EXECUTE
+        $params = @{ StateDirectory = $state; Scan = $scan; OutputDir = $TestDrive; Live = $true; ExecutionToken = 'EXECUTE' }
+        $outcome = Invoke-DedupAutoPilot @params -AutoStrategy QuarantineOnly -ProtectedPaths $fixture.Files[1]
+        $outcome.Plan.Count | Should -Be 0
+        $outcome.WalPath | Should -BeNullOrEmpty
+        (Invoke-DedupAutoPilot @params -AutoStrategy HardlinkOnly).Plan.Count | Should -Be 0
+        foreach ($file in $fixture.Files) {
+            [DedupMaster.Native.DedupNativeV3]::GetIdentity($file).NumberOfLinks | Should -Be 1
+        }
+    }
+
+    It 'aborts on a locked <End> with no mutation' -ForEach @(@{ End = 'survivor' }, @{ End = 'target' }) {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $scan = Invoke-DedupScan -LocalPaths $fixture.Directory -MinSizeMB 0 -StateDirectory $TestDrive
+        $survivor = $scan.Groups[0].Survivor.FullPath
+        $locked = if ($End -eq 'survivor') { $survivor } else { $fixture.Files | Where-Object { $_ -ne $survivor } }
+        $stream = [IO.File]::Open($locked, 'Open', 'ReadWrite', 'ReadWrite')
+        try {
+            { Invoke-DedupAutoPilot -Scan $scan -AutoStrategy QuarantineOnly -OutputDir $TestDrive -StateDirectory $TestDrive -Live -ExecutionToken EXECUTE } |
+                Should -Throw '*SAFETY_ABORT_DRIFT*'
+        } finally { $stream.Dispose() }
+        foreach ($file in $fixture.Files) { $file | Should -Exist }
+    }
+
+    It 'moves a complete peer set only by opt-in and restores both names to the same inode' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $peer = Join-Path $fixture.Directory 'peer.bin'
+        $null = New-Item -ItemType HardLink -Path $peer -Target $fixture.Files[1]
+        $scan = Invoke-DedupScan -LocalPaths $fixture.Directory -ProtectedPaths $fixture.Files[0] -MinSizeMB 0 -StateDirectory $TestDrive
+        $params = @{ Scan = $scan; AutoStrategy = 'QuarantineOnly'; OutputDir = $TestDrive; StateDirectory = $TestDrive }
+        (Invoke-DedupAutoPilot @params).Plan.Count | Should -Be 0
+        $result = Invoke-DedupAutoPilot @params -AllowPeerRemoval -Live -ExecutionToken EXECUTE
+        $result.Plan.Count | Should -Be 1
+        $result.Plan[0].PeerCount | Should -Be 2
+        $result.Plan[0].PotentialReclaimableBytes | Should -Be 22
+        $result.Plan[0].HardlinkReclaimableLogicalBytes | Should -Be 0
+        $result.Results.Count | Should -Be 2
+        $fixture.Files[0] | Should -Exist
+        $fixture.Files[1] | Should -Not -Exist
+        $peer | Should -Not -Exist
+        $restored = @(Restore-DedupQuarantine -ManifestPath $result.WalPath -StateDirectory $TestDrive -Live -ExecutionToken RESTORE)
+        @($restored | Where-Object Status -EQ Restored).Count | Should -Be 2
+        [DedupMaster.Native.DedupNativeV3]::GetIdentity($peer).InodeKey |
+            Should -BeExactly ([DedupMaster.Native.DedupNativeV3]::GetIdentity($fixture.Files[1]).InodeKey)
+    }
+
+    It 'refuses a stale scan whose proposed survivor would be replaced by the batch snapshot' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $state = $fixture.Directory
+        $survivor = Join-Path $state 'last_scan_v3.json'
+        [IO.File]::Move($fixture.Files[0], $survivor)
+        $scan = Invoke-DedupScan -LocalPaths $fixture.Directory -MinSizeMB 0 -StateDirectory $TestDrive -ProtectedPaths $survivor
+        { Invoke-DedupAutoPilot -Scan $scan -AutoStrategy QuarantineOnly -StateDirectory $state -OutputDir $TestDrive -Live -ExecutionToken EXECUTE } |
+            Should -Throw '*SAFETY_ABORT*operational file*'
+        $fixture.Files[1] | Should -Exist
+        [IO.File]::ReadAllText($survivor) | Should -BeExactly 'content checksum proof'
+    }
+
+    It 'requires OVERRIDE in live review and rejects tampered quarantine bytes during undo' {
+        $fixture = New-DuplicateFixture -Root $TestDrive
+        $state = Join-Path $fixture.Directory 'state'
+        $protected = $fixture.Files[1]
+        # Reject the first lookalike token, then perform a separately approved review.
+        $responses = [Collections.Generic.Queue[string]]::new([string[]]@(
+            'l', 'LIVE', '2', '', '1', 'k 1', ('OVER' + [char]173 + 'RIDE'), 'k 1', 'OVERRIDE', 'EXECUTE', 'q'
+        ))
+        Mock Read-Host -ModuleName DedupMasterPro {
+            if ($responses.Count) { $responses.Dequeue() } else { 'q' }
+        }
+        Mock Show-DedupConsoleDashboard -ModuleName DedupMasterPro {}
+        $launcher = Join-Path $PSScriptRoot '../DedupMaster.ps1'
+        & $launcher -Mode Menu -LocalPaths $fixture.Directory -MinSizeMB 0 -ProtectedPaths $protected -StateDirectory $state 6>$null
+        $responses.Count | Should -Be 0
+        Should -Invoke Read-Host -ModuleName DedupMasterPro -Times 2 -Exactly -ParameterFilter { $Prompt -like '*OVERRIDE*' }
+        $protected | Should -Not -Exist
+        $snapshot = Get-Content -LiteralPath (Join-Path $state 'last_scan_v3.json') -Raw | ConvertFrom-Json
+        $snapshot.Groups[0].Survivor.FullPath | Should -BeExactly $fixture.Files[0]
+        $manifest = @(Restore-DedupQuarantine -StateDirectory $state -List)
+        $manifest.Count | Should -Be 1
+        $options = @{ ManifestPath = $manifest[0].FullName; StateDirectory = $state }
+        $preview = Restore-DedupQuarantine @options
+        $preview.Status | Should -Be 'Ready'
+        $bytes = [IO.File]::ReadAllBytes($preview.QuarantinePath)
+        $bytes[1] = $bytes[1] -bxor 1
+        [IO.File]::WriteAllBytes($preview.QuarantinePath, $bytes)
+        $outcome = Restore-DedupQuarantine @options -Live -ExecutionToken RESTORE
+        $outcome.Status | Should -Be 'Rejected'
+        $outcome.Reason | Should -Match 'checksum'
+        $protected | Should -Not -Exist
+        [IO.File]::Exists($preview.QuarantinePath) | Should -BeTrue
+        [IO.File]::ReadAllText($fixture.Files[0]) | Should -BeExactly 'content checksum proof'
+    }
+
     It 'writes dry-run preflight without changing targets, scan flags or operational state' {
         $fixture = New-DuplicateFixture -Root $TestDrive
         $state = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -165,6 +279,12 @@ Describe 'Guarded duplicate actions on NTFS' {
         $result.ScanSnapshotPath | Should -Exist
         $persisted = Get-Content -Raw -LiteralPath $result.ScanSnapshotPath | ConvertFrom-Json
         @($persisted.Groups[0].Entries | Where-Object Deleted).Count | Should -Be 2
+        $persisted.DryRun | Should -BeFalse
+        $persisted.Statistics.DuplicateGroups | Should -Be 0
+        $persisted.Statistics.RecoverableBytes | Should -Be 0
+        $persisted.Groups[0].RecoverableBytes | Should -Be 0
+        $persisted.Groups[0].Survivor.Deleted | Should -BeFalse
+        $persisted.Groups[0].Survivor.LinkCount | Should -Be 3
         $proof = @($fixture.Files | ForEach-Object { [DedupMaster.Native.DedupNativeV3]::GetIdentity($_) })
         @($proof.InodeKey | Select-Object -Unique).Count | Should -Be 1
         $proof[0].NumberOfLinks | Should -Be 3
@@ -324,6 +444,9 @@ Describe 'Guarded duplicate actions on NTFS' {
 }
 
 Describe 'Verified migration and rollback' {
+    BeforeEach {
+        Mock Get-DedupQuarantineRoot -ModuleName DedupMasterPro { Join-Path $TestDrive '_DedupMaster_Quarantine' }
+    }
     It 'does not copy into a destination created by another writer during preflight' {
         $fixture = New-DuplicateFixture -Root $TestDrive
         $destination = Join-Path $TestDrive 'newly-occupied'

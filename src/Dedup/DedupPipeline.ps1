@@ -109,7 +109,7 @@ function Write-DedupScanCsv {
         $stream = [IO.FileStream]::new($temporary, 'CreateNew', 'Write', 'None', 65536, 'WriteThrough')
         $created = $true
         try {
-            $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($true, $true), 65536, $true)
+            $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false, $true), 65536, $true)
             try {
                 $writer.WriteLine('GroupId,Kind,Source,Path,SizeBytes,ModifiedUtc,LinkCount,IsSurvivor,IsProtected')
                 $Groups | ForEach-Object {
@@ -174,23 +174,28 @@ function Invoke-DedupScan {
 
     $CancellationToken.ThrowIfCancellationRequested()
     $writeState = Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken EXECUTE
-    $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory
-    $config = Get-DedupConfig -StateDirectory $StateDirectory
+    $config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions
     if (-not $PSBoundParameters.ContainsKey('MinSizeMB')) { $MinSizeMB = $config.MinSizeMB }
     if (-not $PSBoundParameters.ContainsKey('KeepPolicy')) { $KeepPolicy = $config.KeepPolicy }
-    if (-not $PSBoundParameters.ContainsKey('ProtectedPaths')) { $ProtectedPaths = $config.ProtectedPaths }
-    if (-not $PSBoundParameters.ContainsKey('ExcludedExtensions')) { $ExcludedExtensions = $config.ExcludedExtensions }
-    if (-not $PSBoundParameters.ContainsKey('CustomCloudExclusions')) { $CustomCloudExclusions = $config.CustomCloudExclusions }
+    # Per-scan options can extend the saved safeguards. Only configuration editing can remove them.
+    $ProtectedPaths = @($config.ProtectedPaths) + ($ProtectedPaths ?? @())
+    $ExcludedExtensions = @($config.ExcludedExtensions) + ($ExcludedExtensions ?? @())
+    $CustomCloudExclusions = @($config.CustomCloudExclusions) + ($CustomCloudExclusions ?? @())
     $minSizeBytes = [long][Math]::Ceiling($MinSizeMB * 1MB)
     $extensions = @(ConvertTo-DedupExtensions -Extensions $ExcludedExtensions)
     $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
+    $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $cloudRoots
+    Assert-DedupStateScope -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     $ProtectedPaths = @(Resolve-DedupProtectedPath -ProtectedPaths $ProtectedPaths -CloudRoots $cloudRoots)
-    $topology = Get-DedupStorageTopology -CloudRoots $cloudRoots
-    $drives = @($topology.Drives)
-    if (-not $PSBoundParameters.ContainsKey('LocalPaths') -and -not $DriveRemote) {
+    $defaultLocalScan = -not $PSBoundParameters.ContainsKey('LocalPaths') -and -not $DriveRemote
+    $drives = @()
+    if ($defaultLocalScan -or $LocalPaths) {
+        $drives = @((Get-DedupStorageTopology -CloudRoots $cloudRoots).Drives)
+    }
+    if ($defaultLocalScan) {
         $LocalPaths = @($drives | Where-Object { $_.DriveType -eq 3 -and -not $_.IsCloud } | ForEach-Object Path)
     }
-    $cache = Read-DedupHashCache -StateDirectory $StateDirectory
+    $cache = Read-DedupHashCache -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     $statistics = [pscustomobject]@{
         LocalIndexed = 0; DriveIndexed = 0; SizeBuckets = 0; CandidateInodes = 0; ExistingHardlinkPeers = 0
         ExistingHardlinkSavingsBytes = 0L; QuickHashes = 0; FullHashes = 0; QuickCacheHits = 0
@@ -199,7 +204,7 @@ function Invoke-DedupScan {
 
     $buckets = [Collections.Generic.Dictionary[long, Collections.Generic.List[object]]]::new()
     Get-DedupLocalInventory -Paths @($LocalPaths | Where-Object { $_ }) -CloudRoots $cloudRoots -MinSizeBytes $minSizeBytes `
-        -IncludeEmpty:$IncludeEmpty -ExcludedExtensions $extensions -CancellationToken $CancellationToken | ForEach-Object {
+        -IncludeEmpty:$IncludeEmpty -ExcludedExtensions $extensions -StateDirectory $StateDirectory -CancellationToken $CancellationToken | ForEach-Object {
         Add-DedupSizeEntry -Buckets $buckets -Entry $_
         $statistics.LocalIndexed++
     }
@@ -254,7 +259,7 @@ function Invoke-DedupScan {
         $driveEntries = @($bucket | Where-Object Source -EQ 'Drive')
         $localEntries = @($bucket | Where-Object Source -EQ 'Local')
         $inodes = @(Get-DedupInodeGroup -Entries $localEntries -CloudRoots $cloudRoots -ProtectedPaths $ProtectedPaths `
-                -CancellationToken $CancellationToken)
+                -StateDirectory $StateDirectory -CancellationToken $CancellationToken)
         $statistics.CandidateInodes += $inodes.Count
         foreach ($inode in $inodes) {
             $extraLinks = [Math]::Max(0, $inode.PeerPaths.Count - 1)
@@ -304,7 +309,8 @@ function Invoke-DedupScan {
     if ($writeState -and $PSCmdlet.ShouldProcess($StateDirectory, 'Save the scan snapshot and hash cache')) {
         $CancellationToken.ThrowIfCancellationRequested()
         $scan.DryRun = $false
-        Save-DedupHashCache -StateDirectory $StateDirectory -Cache $cache
+        Assert-DedupStateScope -StateDirectory $StateDirectory -CloudRoots $cloudRoots
+        Save-DedupHashCache -StateDirectory $StateDirectory -Cache $cache -CloudRoots $cloudRoots
         Write-DedupJsonAtomic -Path ([System.IO.Path]::Combine($StateDirectory, 'last_scan_v3.json')) -Value $scan
     }
     if ($ExportReport) {

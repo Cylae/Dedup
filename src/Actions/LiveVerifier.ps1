@@ -32,7 +32,7 @@ function Assert-DedupRemoteEvidence {
 
     try {
         $fresh = Get-DedupDriveStat -Path $Entry.FullPath
-        if (-not $fresh -or -not $Entry.DriveId -or $fresh.DriveId -cne $Entry.DriveId -or
+        if (-not $fresh -or -not $Entry.DriveId -or ![string]::Equals($fresh.DriveId, $Entry.DriveId, [StringComparison]::Ordinal) -or
             $fresh.SizeBytes -ne $Entry.SizeBytes -or $fresh.$Algorithm -ne $Entry.$Algorithm -or
             $fresh.LastWriteTimeUtcTicks -ne $Entry.LastWriteTimeUtcTicks) {
             throw 'Drive ID, size, last-write time or checksum differs from the scan.'
@@ -59,12 +59,14 @@ function Open-DedupLocalEvidence {
 
     $lease = $null
     try {
-        if (-not (Test-DedupLocalPath -Path $Path -CloudRoots $CloudRoots)) {
+        $canonical = Resolve-DedupLocalSafePath -Path $Path -CloudRoots $CloudRoots
+        if (!$canonical -or ![string]::Equals($canonical, $Path, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'The path or an ancestor is unavailable, a reparse point, offline or on an excluded volume.'
         }
         $key = 'Local|{0}|{1}|{2}' -f (Normalize-DedupPath -Path $Path -Source Local).ToUpperInvariant(),
             $Entry.$Algorithm, $Entry.LastWriteTimeUtcTicks
-        if ($Memo -and $Memo.Key -ceq $key -and $Memo.Lease) {
+        $reuse = $Memo -and $Memo.Lease -and [string]::Equals($Memo.Key, $key, [StringComparison]::Ordinal)
+        if ($reuse) {
             $lease = $Memo.Lease
             $byName = [DedupMaster.Native.DedupNativeV3]::GetIdentity($Path)
             if ($byName.InodeKey -ne $Entry.InodeKey -or $byName.LastWriteTimeUtcTicks -ne $Entry.LastWriteTimeUtcTicks -or
@@ -78,10 +80,11 @@ function Open-DedupLocalEvidence {
         $identity = $lease.Identity
         if ($identity.SizeBytes -ne $Entry.SizeBytes -or
             $identity.LastWriteTimeUtcTicks -ne $Entry.LastWriteTimeUtcTicks -or
-            $identity.InodeKey -ne $Entry.InodeKey) {
-            throw 'Local inode, size or last-write time differs from the scan.'
+            $identity.InodeKey -ne $Entry.InodeKey -or $identity.VolumeRoot -ne $Entry.VolumeRoot -or
+            $identity.VolumeSerialNumber -ne $Entry.VolumeSerialNumber -or $identity.FileSystem -ne $Entry.FileSystem) {
+            throw 'Local volume, inode, size or last-write time differs from the scan.'
         }
-        if (-not $Memo -or $Memo.Key -cne $key -or -not $Memo.Lease) {
+        if (!$reuse) {
             $hash = $lease.Hash($false)
             if (-not $Entry.$Algorithm -or $hash.$Algorithm -ne $Entry.$Algorithm -or
                 ($Entry.SHA256 -and $hash.SHA256 -ne $Entry.SHA256)) {

@@ -50,7 +50,7 @@ function Invoke-DedupMaster {
             $Mode = 'Auto'
         }
         if ($Mode -eq 'Configure') {
-            $config = Get-DedupConfig -StateDirectory $StateDirectory
+            $config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions
             $changes = [ordered]@{}
             foreach ($name in $PSBoundParameters.Keys) {
                 if ($config.Contains($name)) {

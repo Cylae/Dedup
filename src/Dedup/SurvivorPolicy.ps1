@@ -38,18 +38,27 @@ function Select-DedupSurvivor {
         [ValidateSet('Newest', 'Oldest', 'LocalFirst', 'DriveFirst', 'ShortestPath')] [string] $KeepPolicy = 'LocalFirst'
     )
 
-    $preferred = switch ($KeepPolicy) {
-        'Newest' { @{ Expression = { $_.LastWriteTimeUtcTicks }; Descending = $true } }
-        'Oldest' { @{ Expression = { $_.LastWriteTimeUtcTicks }; Descending = $false } }
-        'LocalFirst' { @{ Expression = { [int]($_.Source -ne 'Local') }; Descending = $false } }
-        'DriveFirst' { @{ Expression = { [int]($_.Source -ne 'Drive') }; Descending = $false } }
-        'ShortestPath' { @{ Expression = { $_.FullPath.Length }; Descending = $false } }
+    $best = $null
+    foreach ($candidate in $Entries) {
+        if ($candidate.Deleted) { continue }
+        if (!$best) { $best = $candidate; continue }
+        # Negative means the candidate wins. Keep timestamps as Int64 so files
+        # just one NTFS tick apart remain distinct regardless of locale.
+        $order = [int]$best.IsProtected - [int]$candidate.IsProtected
+        if ($order -eq 0) {
+            $order = switch ($KeepPolicy) {
+                'Newest' { ([long]$best.LastWriteTimeUtcTicks).CompareTo([long]$candidate.LastWriteTimeUtcTicks) }
+                'Oldest' { ([long]$candidate.LastWriteTimeUtcTicks).CompareTo([long]$best.LastWriteTimeUtcTicks) }
+                'LocalFirst' { [int]($best.Source -eq 'Local') - [int]($candidate.Source -eq 'Local') }
+                'DriveFirst' { [int]($best.Source -eq 'Drive') - [int]($candidate.Source -eq 'Drive') }
+                'ShortestPath' { $candidate.FullPath.Length - $best.FullPath.Length }
+            }
+        }
+        if ($order -eq 0) { $order = ([long]$candidate.LastWriteTimeUtcTicks).CompareTo([long]$best.LastWriteTimeUtcTicks) }
+        if ($order -eq 0) { $order = $candidate.FullPath.Length - $best.FullPath.Length }
+        if ($order -eq 0) { $order = [string]::CompareOrdinal($candidate.FullPath, $best.FullPath) }
+        if ($order -lt 0) { $best = $candidate }
     }
-    $active = @($Entries | Where-Object { -not $_.Deleted })
-    if ($active.Count -eq 0) { throw 'SAFETY_ABORT: No active copy is available for survivor selection.' }
-    $ranked = @($active | Sort-Object -Stable -Culture 'en-US' -CaseSensitive -Property `
-            @{ Expression = { [int](-not $_.IsProtected) }; Descending = $false }, $preferred,
-            @{ Expression = { $_.LastWriteTimeUtcTicks }; Descending = $false },
-            @{ Expression = { $_.FullPath.Length }; Descending = $false }, 'FullPath')
-    return $ranked[0]
+    if (!$best) { throw 'SAFETY_ABORT: No active copy is available for survivor selection.' }
+    return $best
 }

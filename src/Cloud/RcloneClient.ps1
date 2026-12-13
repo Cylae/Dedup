@@ -98,9 +98,7 @@ function Read-DedupRcloneJsonArray {
         if ($state -notin 'First', 'Next') { throw 'Unexpected content in the rclone lsjson array.' }
         $continues = $line.EndsWith(',', [StringComparison]::Ordinal)
         if ($continues) { $line = $line.Substring(0, $line.Length - 1) }
-        $item = ConvertFrom-Json -InputObject $line -AsHashtable -Depth 20
-        if ($item -isnot [System.Collections.IDictionary]) { throw 'An rclone lsjson item was not an object.' }
-        $item
+        ConvertFrom-DedupDriveObject -Json $line
         $state = if ($continues) { 'Next' } else { 'Close' }
     }
     if ($state -ne 'Complete') { throw 'The rclone lsjson array ended before its closing delimiter.' }
@@ -110,6 +108,7 @@ function Assert-DedupDriveBackend {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $Path,
+        [ValidateRange(1, 86400)] [int] $TimeoutSeconds = 120,
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
@@ -117,7 +116,7 @@ function Assert-DedupDriveBackend {
     if (!(Test-DedupDrivePath $Path)) {
         throw "SAFETY_ABORT: '$name' is not an unambiguous named rclone remote."
     }
-    $json = Invoke-DedupRclone -ArgumentList @('listremotes', '--json') -CancellationToken $CancellationToken
+    $json = Invoke-DedupRclone -ArgumentList @('listremotes', '--json') -CancellationToken $CancellationToken -TimeoutSeconds $TimeoutSeconds
     $remotes = @(ConvertFrom-Json -InputObject $json -AsHashtable -Depth 10)
     $selected = @($remotes | Where-Object { $_.source -eq 'environment' -and $_.name -ieq $name })
     if ($selected.Count -eq 0) { $selected = @($remotes | Where-Object { $_.name -ceq $name }) }
@@ -148,8 +147,7 @@ function Get-DedupDriveStat {
     $arguments = @('lsjson', $connectionPath, '--stat', '--hash', '--hash-type', 'SHA-256', '--hash-type', 'MD5',
         '--drive-skip-shortcuts=true', '--drive-skip-gdocs=true', '--drive-trashed-only=false')
     $json = Invoke-DedupRclone -ArgumentList $arguments -CancellationToken $CancellationToken
-    $item = ConvertFrom-Json -InputObject $json -AsHashtable -Depth 20
-    if ($item -isnot [System.Collections.IDictionary]) { throw "SAFETY_ABORT_DRIFT: Drive file could not be resolved: $normalized" }
+    $item = ConvertFrom-DedupDriveObject -Json $json
     $entry = ConvertTo-DedupDriveEntry -Item $item -FullPath $normalized
     if (-not $entry) { throw "SAFETY_ABORT_DRIFT: Drive file lacks a live object ID or server checksum: $normalized" }
     return $entry
@@ -159,6 +157,7 @@ function Remove-DedupDriveToTrash {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $ExpectedId,
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
@@ -167,6 +166,24 @@ function Remove-DedupDriveToTrash {
     if ($PSCmdlet.ShouldProcess($normalized, 'Move Google Drive file to Trash')) {
         Assert-DedupDriveBackend -Path $normalized -CancellationToken $CancellationToken
         $connectionPath = ConvertTo-DedupDriveConnectionPath -Path $normalized
+        # Drive allows multiple objects with the same name. A successful --stat
+        # may select just one of them, so recheck uniqueness before deletefile.
+        $separator = $connectionPath.LastIndexOf('/')
+        if ($separator -lt 0) { $separator = $connectionPath.IndexOf(':') }
+        $folder = $connectionPath.Substring(0, $separator + 1)
+        $leaf = $connectionPath.Substring($separator + 1)
+        $listing = @('lsjson', $folder, '--max-depth', '1', '--files-only', '--drive-skip-shortcuts=true',
+            '--drive-skip-gdocs=true', '--drive-trashed-only=false')
+        $check = @{ Names = 0; SameId = $false }
+        Invoke-DedupRclone -ArgumentList $listing -StreamJsonArray -CancellationToken $CancellationToken | ForEach-Object {
+            if ([string]::Equals($_['Path'], $leaf, [StringComparison]::Ordinal)) {
+                $check.Names++
+                $check.SameId = [string]::Equals($_['ID'], $ExpectedId, [StringComparison]::Ordinal)
+            }
+        }
+        if ($check.Names -ne 1 -or !$check.SameId) {
+            throw "SAFETY_ABORT_DRIFT: The Drive target is missing, renamed, replaced or ambiguous: $normalized"
+        }
         $arguments = @('deletefile', $connectionPath, '--drive-use-trash=true', '--drive-skip-shortcuts=true',
             '--drive-skip-gdocs=true', '--drive-trashed-only=false', '--dry-run=false', '--interactive=false',
             '--backup-dir=', '--suffix=')

@@ -46,20 +46,32 @@ function Invoke-DedupAuditProcess {
 }
 
 function Find-DedupSmartCtl {
-    $command = Get-Command -Name smartctl.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
-
+    param([string[]]$CloudRoots)
+    # Do not let command discovery probe an excluded PATH entry. Prefer an
+    # installed copy over a similarly named executable earlier in user PATH.
+    $directories = [Collections.Generic.List[string]]::new()
     foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
-        $candidate = Join-Path $base 'smartmontools/bin/smartctl.exe'
-        if ([System.IO.File]::Exists($candidate)) { return $candidate }
+        $directories.Add([IO.Path]::Combine($base, 'smartmontools', 'bin'))
+    }
+    foreach ($directory in $env:PATH -split ';') {
+        if ($directory) { $directories.Add([Environment]::ExpandEnvironmentVariables($directory.Trim().Trim('"'))) }
+    }
+    foreach ($directory in $directories) {
+        if (-not [IO.Path]::IsPathFullyQualified($directory)) { continue }
+        try {
+            $candidate = [IO.Path]::Combine($directory, 'smartctl.exe')
+            $safe = Resolve-DedupLocalSafePath -Path $candidate -CloudRoots $CloudRoots
+            if ($safe -and [IO.File]::Exists([DedupMaster.Native.DedupNativeV3]::LongPath($safe))) { return $safe }
+        } catch {
+            Write-Verbose "Skipping invalid smartctl search location '$directory'. $($_.Exception.Message)"
+        }
     }
 }
 
 function Get-DedupSmartCtlTelemetry {
-    param([bool]$IsAdmin)
+    param([bool]$IsAdmin, [string[]]$CloudRoots)
 
-    $smartCtl = Find-DedupSmartCtl
+    $smartCtl = Find-DedupSmartCtl -CloudRoots $CloudRoots
     if (-not $smartCtl) { return [pscustomobject]@{ Status = '(smartctl not installed)'; Devices = @() } }
     if (-not $IsAdmin) {
         return [pscustomobject]@{ Status = 'Elevation required'; Executable = $smartCtl; Devices = @() }
@@ -70,7 +82,7 @@ function Get-DedupSmartCtlTelemetry {
         $scan = $inventory.StdOut | ConvertFrom-Json -AsHashtable
         $devices = [System.Collections.Generic.List[object]]::new()
         foreach ($device in $scan['devices']) {
-            if (-not $device['name']) { continue }
+            if (-not $device['name'] -or $device['name'].StartsWith('-')) { continue }
             $arguments = [System.Collections.Generic.List[string]]::new()
             $arguments.AddRange([string[]]@('-a', '-j'))
             if ($device['type']) { $arguments.AddRange([string[]]@('-d', $device['type'])) }
@@ -82,12 +94,12 @@ function Get-DedupSmartCtlTelemetry {
                 $nvme = $data['nvme_smart_health_information_log']
                 $temperature = $data['temperature']
                 $ata = @()
-                if ($data['ata_smart_attributes']) {
+                if ($data['ata_smart_attributes'] -and $data['ata_smart_attributes']['table']) {
                     $ata = @($data['ata_smart_attributes']['table'])
                 }
                 $sectors = [ordered]@{}
                 foreach ($attribute in $ata) {
-                    if ($attribute['id'] -in 5, 197, 198) {
+                    if ($attribute['id'] -in 5, 197, 198 -and $attribute['raw']) {
                         $sectors[[string]$attribute['id']] = $attribute['raw']['value']
                     }
                 }
@@ -126,7 +138,7 @@ function Get-DedupSmartCtlTelemetry {
 }
 
 function Get-DedupSmartTelemetry {
-    param([object[]]$PhysicalDisks, [bool]$IsAdmin)
+    param([object[]]$PhysicalDisks, [bool]$IsAdmin, [string[]]$CloudRoots)
 
     $properties = @(
         'Temperature', 'TemperatureMax', 'Wear', 'PowerOnHours',
@@ -165,6 +177,6 @@ function Get-DedupSmartTelemetry {
     [pscustomobject]@{
         StorageReliability = @($storage)
         WmiFailurePrediction = $wmi
-        SmartCtl = Get-DedupSmartCtlTelemetry -IsAdmin $IsAdmin
+        SmartCtl = Get-DedupSmartCtlTelemetry -IsAdmin $IsAdmin -CloudRoots $CloudRoots
     }
 }

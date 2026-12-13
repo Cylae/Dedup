@@ -26,15 +26,52 @@ function Add-DedupWalRecord {
     if (!(Test-DedupLocalPath -Path $Path -AllowMissing)) { throw "SAFETY_ABORT: Unsafe WAL path: $Path" }
     $full = [DedupMaster.Native.DedupNativeV3]::LongPath($Path)
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($full))
-    $stream = [IO.FileStream]::new($full, 'OpenOrCreate', 'ReadWrite', 'Read', 4096, 'WriteThrough')
+    $parent = [IO.Path]::GetDirectoryName($full)
+    $guard = [DedupMaster.Native.DedupNativeV3]::OpenVerifiedDirectory(
+        $parent, [DedupMaster.Native.DedupNativeV3]::GetDirectoryInodeKey($parent))
+    $stream = $null
     try {
+        $stream = [IO.FileStream]::new($full, 'OpenOrCreate', 'ReadWrite', 'Read', 4096, 'WriteThrough')
+        # A hardlink to a data file would turn an append into an out-of-scope write.
+        [DedupMaster.Native.DedupNativeV3]::AssertSingleLink($stream.SafeFileHandle)
+        if (!(Test-DedupLocalPath -Path $Path)) { throw "SAFETY_ABORT: WAL path changed: $Path" }
         if ($stream.Length -gt 0) {
             $null = $stream.Seek(-1, [IO.SeekOrigin]::End)
             if ($stream.ReadByte() -ne 10) { throw "WAL has an incomplete tail: $Path" }
         }
         $stream.Write($bytes)
         $stream.Flush($true)
-    } finally { $stream.Dispose() }
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        $guard.Dispose()
+    }
+}
+
+function Get-DedupWalPhase {
+    param([Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Records)
+    $phases = @{}
+    $intents = @{}
+    foreach ($record in $Records) {
+        $id = $record.OperationId
+        if ($record.Phase -ceq 'INTENT') {
+            if ($intents.ContainsKey($id)) { throw "SAFETY_ABORT: Duplicate WAL intent for $id." }
+            $intents[$id] = $record
+        } else {
+            if ($phases[$id] -cne 'INTENT') { throw "SAFETY_ABORT: Unexpected terminal WAL record for $id." }
+            # Outcomes may add results, but cannot change the approved operation.
+            foreach ($name in 'Action','SourcePath','TargetPath','QuarantinePath','BackupPath','SurvivorPath',
+                'SizeBytes','SHA256','MD5','TreeSha256','InodeKey','DriveId') {
+                $expected = $intents[$id].PSObject.Properties[$name]
+                $observed = $record.PSObject.Properties[$name]
+                if (($null -eq $expected) -ne ($null -eq $observed) -or
+                    ($expected -and ![string]::Equals([string]$expected.Value, [string]$observed.Value, [StringComparison]::Ordinal))) {
+                    throw "SAFETY_ABORT: WAL $name conflicts with intent for $id."
+                }
+            }
+        }
+        $phases[$id] = $record.Phase
+    }
+    return $phases
 }
 
 function Read-DedupWal {

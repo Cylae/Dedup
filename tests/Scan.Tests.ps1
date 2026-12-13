@@ -120,6 +120,92 @@ Describe 'NTFS inventory and content grouping' {
         $scan.Groups.Count | Should -Be 0
     }
 
+    It 'combines saved and per-scan protections, extensions and exclusions' {
+        $paths = @('first.bin','second.bin','third.bin','skip.tmp','skip.bak','blocked.bin','cloud.bin') |
+            ForEach-Object { Join-Path $script:scanData $_ }
+        foreach ($path in $paths) { [IO.File]::WriteAllText($path, 'sample') }
+        $null = Invoke-DedupMaster -Mode Configure -StateDirectory $script:scanState -ProtectedPaths $paths[0] `
+            -CustomCloudExclusions $paths[5] -ExcludedExtensions 'tmp' -Live -ExecutionToken EXECUTE
+        $scan = Invoke-DedupScan -LocalPaths $script:scanData -StateDirectory $script:scanState -MinSizeMB 0 `
+            -ProtectedPaths $paths[1] -CustomCloudExclusions $paths[6] -ExcludedExtensions 'BAK'
+        $scan.Statistics.LocalIndexed | Should -Be 3
+        $scan.Groups.Count | Should -Be 1
+        $kept = @($scan.Groups[0].Entries | Where-Object IsProtected -EQ $true)
+        $kept.Count | Should -Be 2
+        $kept.FullPath | Should -Contain $paths[0]
+        $kept.FullPath | Should -Contain $paths[1]
+        $scan.Groups[0].RecoverableBytes | Should -Be 6
+    }
+
+    It 'blocks state reads and writes under an excluded <Location>' -ForEach @(
+        @{ Location = 'directory' }, @{ Location = 'hash_cache.json' }, @{ Location = 'last_scan_v3.json' }
+    ) {
+        $blocked = if ($Location -eq 'directory') { $script:scanState } else { Join-Path $script:scanState $Location }
+        {
+            Invoke-DedupScan -LocalPaths $script:scanData -StateDirectory $script:scanState `
+                -CustomCloudExclusions $blocked -Live -ExecutionToken EXECUTE
+        } | Should -Throw '*SAFETY_ABORT*'
+        $script:scanState | Should -Not -Exist
+    }
+
+    It 'does not deduplicate its own state or a peer of a journal file' {
+        $manifestDirectory = Join-Path $script:scanData 'manifests'
+        $null = [IO.Directory]::CreateDirectory($manifestDirectory)
+        $journal = Join-Path $manifestDirectory 'manifest_demo.jsonl'
+        foreach ($path in 'config.json','hash_cache.json','hash_cache.json.lock','last_scan_v3.json','ordinary.json') {
+            [IO.File]::WriteAllText((Join-Path $script:scanData $path), '{}')
+        }
+        [IO.File]::WriteAllText($journal, '{}')
+        $null = New-Item -ItemType HardLink -Path (Join-Path $script:scanData 'another.json') -Target $journal
+        $scan = Invoke-DedupScan -LocalPaths $script:scanData -StateDirectory $script:scanData -MinSizeMB 0
+        $scan.Statistics.LocalIndexed | Should -Be 2
+        $scan.Statistics.CandidateInodes | Should -Be 1
+        $scan.Groups.Count | Should -Be 0
+    }
+
+    It 'keeps interrupted hardlink backups out of the scan, including aliases elsewhere' {
+        $backup = Join-Path $script:scanData "copy.dedup_bak_$([guid]::NewGuid().ToString('N'))"
+        $shortBackup = Join-Path $script:scanData ".dedup_bak_$([guid]::NewGuid().ToString('N'))"
+        foreach ($file in $backup,$shortBackup,(Join-Path $script:scanData 'active')) {
+            [IO.File]::WriteAllText($file, 'untouched')
+        }
+        $null = New-Item -ItemType HardLink -Path (Join-Path $script:scanData 'alias') -Target $backup
+        $scan = Invoke-DedupScan -LocalPaths $script:scanData -StateDirectory $script:scanState -MinSizeMB 0
+        $scan.Statistics.LocalIndexed | Should -Be 2
+        $scan.Statistics.CandidateInodes | Should -Be 1
+        $scan.Groups.Count | Should -Be 0
+    }
+
+    It 'does not hash a local alias of an excluded cloud peer' {
+        $blocked = Join-Path $script:scanRoot 'excluded.bin'
+        [IO.File]::WriteAllText($blocked, 'payload')
+        $null = New-Item -ItemType HardLink -Path (Join-Path $script:scanData 'alias') -Target $blocked
+        [IO.File]::WriteAllText((Join-Path $script:scanData 'independent'), 'payload')
+        $scan = Invoke-DedupScan -LocalPaths $script:scanData -StateDirectory $script:scanState -MinSizeMB 0 `
+            -CustomCloudExclusions $blocked
+        $scan.Statistics.LocalIndexed | Should -Be 2
+        $scan.Statistics.CandidateInodes | Should -Be 1
+        $scan.Statistics.QuickHashes | Should -Be 0
+        $scan.Statistics.FullHashes | Should -Be 0
+        $scan.Groups.Count | Should -Be 0
+    }
+
+    It 'does not follow a junction, a blacklisted subtree or overlapping scan roots' {
+        $blacklist = Join-Path $script:scanData 'node_modules'
+        $outside = Join-Path $script:scanRoot 'outside'
+        foreach ($directory in $blacklist, $outside, $script:scanData) {
+            $null = [IO.Directory]::CreateDirectory($directory)
+            [IO.File]::WriteAllText((Join-Path $directory 'identical.bin'), 'identical')
+        }
+        $junction = Join-Path $script:scanData 'junction'
+        $null = New-Item -ItemType Junction -Path $junction -Target $outside
+        $single = Join-Path $script:scanData 'identical.bin'
+        $scan = Invoke-DedupScan -LocalPaths $script:scanData,$single,$junction,$blacklist `
+            -StateDirectory $script:scanState -MinSizeMB 0
+        $scan.Statistics.LocalIndexed | Should -Be 1
+        $scan.Groups.Count | Should -Be 0
+    }
+
     It 'exports one CSV row per duplicate entry and keeps JSON as the default' {
         $left = Join-Path $script:scanData "caf$([char]0xE9), 2026.bin"
         $right = Join-Path $script:scanData 'copy.bin'
@@ -134,6 +220,9 @@ Describe 'NTFS inventory and content grouping' {
 
         $scan = & $launcher -Mode Scan @options -ReportFormat Csv
         $scan.ReportPath | Should -Match '\.csv$'
+        $bytes = [IO.File]::ReadAllBytes($scan.ReportPath)
+        [Convert]::ToHexString($bytes, 0, 3) | Should -Not -Be 'EFBBBF'
+        [Text.UTF8Encoding]::new($false, $true).GetString($bytes) | Should -Match ([regex]::Escape($left))
         $rows = @(Import-Csv -LiteralPath $scan.ReportPath)
         $rows.Count | Should -Be 2
         ($rows | Where-Object IsSurvivor -EQ 'True').Path | Should -BeExactly $left
@@ -201,6 +290,65 @@ Describe 'NTFS inventory and content grouping' {
             $script:scanState | Should -Not -Exist
             $reportDirectory | Should -Not -Exist
         } finally { $script:scanCancellation.Dispose() }
+    }
+}
+
+Describe 'Storage placement and deterministic survivors' {
+    It 'uses the unique storage ID ahead of a shared USB bridge serial or a misleading disk number' {
+        $physical = @(
+            [pscustomobject]@{ DeviceId = '2'; UniqueId = 'alpha'; SerialNumber = 'bridge' }
+            [pscustomobject]@{ DeviceId = '8'; UniqueId = 'beta'; SerialNumber = 'bridge' }
+        )
+        $disk = [pscustomobject]@{ Number = 2; UniqueId = ' beta '; SerialNumber = 'bridge' }
+        $picked = & $script:scanModule { param($d,$p) Get-DedupPhysicalDiskMatch -Disk $d -Physical $p } $disk $physical
+        $picked.DeviceId | Should -Be '8'
+        $disk.UniqueId = ''
+        & $script:scanModule { param($d,$p) Get-DedupPhysicalDiskMatch -Disk $d -Physical $p } $disk $physical |
+            Should -BeNullOrEmpty
+    }
+
+    It 'shares one queue per disk and bounds rotational, unknown, NVMe and SSD scheduling' {
+        $schedule = & $script:scanModule {
+            Get-DedupHashSchedule -Drives @(
+                @{ DriveLetter = 'C'; DiskNumber = 0; MediaType = 'SSD'; BusType = 'SATA' }
+                @{ DriveLetter = 'D'; DiskNumber = 1; MediaType = 'HDD'; BusType = 'USB' }
+                @{ DriveLetter = 'E'; DiskNumber = 1; MediaType = 'HDD'; BusType = 'USB' }
+                @{ DriveLetter = 'F'; DiskNumber = 2; MediaType = 'Unknown'; BusType = 'USB' }
+                @{ DriveLetter = 'G'; DiskNumber = 3; MediaType = 'Unknown'; BusType = 'NVMe' }
+            )
+        }
+        [object]::ReferenceEquals($schedule.ByLetter.D, $schedule.ByLetter.E) | Should -BeTrue
+        [object]::ReferenceEquals($schedule.ByLetter.D, $schedule.ByLetter.F) | Should -BeFalse
+        $schedule.ByLetter.C.Threshold | Should -Be 4
+        $schedule.ByLetter.D.Threshold | Should -Be 1
+        $schedule.ByLetter.F.Threshold | Should -Be 1
+        $schedule.ByLetter.G.Threshold | Should -Be 4
+        $schedule.Fallback.Threshold | Should -Be 1
+    }
+
+    It 'ranks <Policy> deterministically, keeps protected peers first and excludes deleted entries' -ForEach @(
+        @{ Policy = 'Newest'; Winner = 'cloudfixture:new' }
+        @{ Policy = 'Oldest'; Winner = 'D:\A.bin' }
+        @{ Policy = 'LocalFirst'; Winner = 'D:\A.bin' }
+        @{ Policy = 'DriveFirst'; Winner = 'cloudfixture:new' }
+        @{ Policy = 'ShortestPath'; Winner = 'D:\x' }
+    ) {
+        $ticks = [DateTime]::UtcNow.Ticks
+        $entries = @(
+            @{ Source = 'Drive'; FullPath = 'cloudfixture:new'; LastWriteTimeUtcTicks = $ticks + 2; Deleted = $false; IsProtected = $false }
+            @{ Source = 'Local'; FullPath = 'D:\B.bin'; LastWriteTimeUtcTicks = $ticks; Deleted = $false; IsProtected = $false }
+            @{ Source = 'Local'; FullPath = 'D:\A.bin'; LastWriteTimeUtcTicks = $ticks; Deleted = $false; IsProtected = $false }
+            @{ Source = 'Local'; FullPath = 'D:\x'; LastWriteTimeUtcTicks = $ticks + 1; Deleted = $false; IsProtected = $false }
+        )
+        $select = { param($e,$p) Select-DedupSurvivor -Entries $e -KeepPolicy $p }
+        (& $script:scanModule $select $entries $Policy).FullPath | Should -BeExactly $Winner
+        $entries[1].IsProtected = $true
+        (& $script:scanModule $select $entries $Policy).FullPath | Should -BeExactly 'D:\B.bin'
+        $entries[1].Deleted = $true
+        [array]::Reverse($entries)
+        (& $script:scanModule $select $entries $Policy).FullPath | Should -BeExactly $Winner
+        foreach ($item in $entries) { $item.Deleted = $true }
+        { & $script:scanModule $select $entries $Policy } | Should -Throw '*SAFETY_ABORT*'
     }
 }
 
@@ -296,14 +444,75 @@ Describe 'Google Drive zero-download transport' {
         (Join-Path $script:driveFixture 'state') | Should -Not -Exist
     }
 
+    It 'reads lowercase rclone hash names and preserves a literal ISO date filename' {
+        $script:driveStrong.Hashes = @{
+            sha256 = $script:driveStrong.Hashes['SHA-256'].ToLowerInvariant()
+            md5 = $script:driveStrong.Hashes.MD5.ToLowerInvariant()
+        }
+        $script:driveWeak.Hashes = @{ md5 = $script:driveWeak.Hashes.MD5.ToLowerInvariant() }
+        $script:driveWeak.Path = '2024-01-02T03:04:05.001Z'
+        Write-TestDriveInventory -Items @($script:driveStrong, $script:driveWeak) -Path (Join-Path $script:driveFixture 'inventory.json')
+        [IO.File]::WriteAllText((Join-Path $script:driveFixture 'stat-strong file.txt.json'),
+            (ConvertTo-Json -InputObject $script:driveStrong))
+        $scan = Invoke-DedupScan -DriveRemote 'cloudfixture:' -MinSizeMB 0 -StateDirectory $script:driveFixture
+        $scan.Groups.Count | Should -Be 1
+        $scan.Groups[0].Entries.FullPath | Should -Contain 'cloudfixture:2024-01-02T03:04:05.001Z'
+        $scan.Groups[0].Id | Should -Match '^4\|SHA256\|'
+        $stat = & $script:scanModule { Get-DedupDriveStat -Path 'cloudfixture:strong file.txt' }
+        $stat.MD5 | Should -BeExactly $script:driveStrong.Hashes.md5.ToUpperInvariant()
+        $stat.SHA256 | Should -BeExactly $script:driveStrong.Hashes.sha256.ToUpperInvariant()
+    }
+
+    It 'does not downgrade a malformed server SHA-256 digest to MD5' {
+        $script:driveStrong.Hashes['SHA-256'] = 'truncated'
+        Write-TestDriveInventory -Items @($script:driveStrong, $script:driveWeak) -Path (Join-Path $script:driveFixture 'inventory.json')
+        $scan = Invoke-DedupScan -DriveRemote 'cloudfixture:' -MinSizeMB 0 -StateDirectory $script:driveFixture
+        $scan.Statistics.DriveIndexed | Should -Be 1
+        $scan.Groups.Count | Should -Be 0
+    }
+
+    It 'blocks trash when a second same-name object appears even if stat returns the original ID' {
+        $state = Join-Path $script:driveFixture 'state'
+        $scan = Invoke-DedupScan -DriveRemote 'cloudfixture:' -StateDirectory $state -MinSizeMB 0 -KeepPolicy Oldest
+        $scan.Groups[0].Survivor.DriveId | Should -Be 'strong-id'
+        $alias = $script:driveWeak | ConvertTo-Json -Compress | ConvertFrom-Json -AsHashtable
+        $alias.ID = 'late-collision'
+        $alias.Hashes = @{}
+        Write-TestDriveInventory -Items @($script:driveStrong, $script:driveWeak, $alias) `
+            -Path (Join-Path $script:driveFixture 'inventory.json')
+        {
+            Invoke-DedupAutoPilot -Scan $scan -AutoStrategy TrashOnly -KeepPolicy Oldest -OutputDir $script:driveFixture `
+                -StateDirectory $state -Live -ExecutionToken EXECUTE
+        } | Should -Throw '*SAFETY_ABORT_DRIFT*ambiguous*'
+        $calls = Get-Content -LiteralPath (Join-Path $script:driveFixture 'calls.tsv')
+        @($calls | Where-Object { $_ -match '^lsjson\t.*--stat' }).Count | Should -Be 2
+        @($calls | Where-Object { $_ -match '^deletefile\t' }).Count | Should -Be 0
+        $scan.Groups[0].Entries.Deleted | Should -Not -Contain $true
+    }
+
+    It 'journals the verified Drive Trash action and never retries deletefile by name' {
+        $state = Join-Path $script:driveFixture 'state'
+        $result = Invoke-DedupAutoPilot -DriveRemote 'cloudfixture:' -MinSizeMB 0 -AutoStrategy TrashOnly `
+            -KeepPolicy Oldest -OutputDir $script:driveFixture -StateDirectory $state -Live -ExecutionToken EXECUTE
+        $result.Results.Count | Should -Be 1
+        $events = @(Get-Content -LiteralPath $result.WalPath | ConvertFrom-Json)
+        $events.Phase | Should -Be @('INTENT','COMMITTED')
+        $events[0].DriveId | Should -Be 'weak-id'
+        $calls = Get-Content -LiteralPath (Join-Path $script:driveFixture 'calls.tsv')
+        @($calls | Where-Object { $_ -match '^lsjson\t.*--stat' }).Count | Should -Be 2
+        @($calls | Where-Object { $_ -match '^deletefile\t' }).Count | Should -Be 1
+        $calls[-1] | Should -Match '^deletefile\t.*--drive-use-trash=true\t.*--retries\t1\t'
+    }
+
     It 'checks stat with hashes and sends removals exclusively to Google Drive Trash' {
         $entry = & $script:scanModule { Get-DedupDriveStat -Path 'cloudfixture:weak.txt' }
         $entry.DriveId | Should -Be 'weak-id'
         $entry.MD5 | Should -Be $script:driveWeak.Hashes.MD5
-        & $script:scanModule { Remove-DedupDriveToTrash -Path 'cloudfixture:weak.txt' -Confirm:$false }
+        & $script:scanModule { Remove-DedupDriveToTrash -Path 'cloudfixture:weak.txt' -ExpectedId 'weak-id' -Confirm:$false }
         $calls = Get-Content -LiteralPath (Join-Path $script:driveFixture 'calls.tsv')
-        $stat = @($calls | Where-Object { $_ -like "lsjson`t*" })
+        $stat = @($calls | Where-Object { $_ -like "lsjson`t*--stat*" })
         $stat.Count | Should -Be 1
+        @($calls | Where-Object { $_ -like "lsjson`t*--max-depth`t1*" }).Count | Should -Be 1
         $stat[0] -split "`t" | Should -Contain '--stat'
         $stat[0] -split "`t" | Should -Contain '--hash'
         $trash = @($calls | Where-Object { $_ -like "deletefile`t*" })
@@ -419,7 +628,7 @@ Describe 'Google Drive zero-download transport' {
 
     It 'blocks trash when the configured remote does not use the Google Drive backend' {
         [IO.File]::WriteAllText((Join-Path $script:driveFixture 'remotes.json'), '[{"name":"cloudfixture","type":"local","source":"file"}]')
-        { & $script:scanModule { Remove-DedupDriveToTrash -Path 'cloudfixture:weak.txt' -Confirm:$false } } |
+        { & $script:scanModule { Remove-DedupDriveToTrash -Path 'cloudfixture:weak.txt' -ExpectedId 'weak-id' -Confirm:$false } } |
             Should -Throw '*SAFETY_ABORT*'
         (Get-Content -LiteralPath (Join-Path $script:driveFixture 'calls.tsv')) | Should -Not -Match '^deletefile'
     }

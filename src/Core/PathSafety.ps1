@@ -28,6 +28,7 @@ function Normalize-DedupPath {
         $clean = '\\' + $clean.Substring(8)
     } elseif ($clean.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
         $clean = $clean.Substring(4)
+        if ($clean -notmatch '^[A-Za-z]:\\') { throw "Unsupported Windows device path: $Path" }
     }
     if ($clean.StartsWith('\\.\') -or $clean.StartsWith('\\?\') -or $clean -match '^[A-Za-z]:(?!\\)') {
         throw "Unsupported Windows path: $Path"
@@ -110,19 +111,15 @@ function Get-DedupCloudRoots {
             [IO.Path]::Combine($env:USERPROFILE, 'iCloudPhotos')
         )
     }
-    foreach ($base in @($env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }) {
-        $dropboxConfig = [IO.Path]::Combine($base, 'Dropbox', 'info.json')
-        try {
-            if ([IO.File]::Exists($dropboxConfig)) {
-                $accounts = Read-DedupJson -Path $dropboxConfig
-                foreach ($account in $accounts.Values) {
-                    if ($account -is [Collections.IDictionary] -and $account['path']) {
-                        $candidates += [string]$account['path']
-                    }
-                }
+    $accountsKey = 'HKCU:\Software\Microsoft\OneDrive\Accounts'
+    try {
+        if (Test-Path -LiteralPath $accountsKey) {
+            foreach ($account in Get-ChildItem -LiteralPath $accountsKey) {
+                $folder = [string]$account.GetValue('UserFolder')
+                if ($folder -match '^[A-Za-z]:\\') { $candidates += $folder }
             }
-        } catch { Write-Verbose "Could not read Dropbox configuration: $_" }
-    }
+        }
+    } catch { Write-Verbose "Could not read OneDrive accounts: $_" }
     $registryRoot = 'HKCU:\Software\Google\DriveFS'
     try {
         if (Test-Path -LiteralPath $registryRoot) {
@@ -147,10 +144,24 @@ function Get-DedupCloudRoots {
     foreach ($root in $candidates | Where-Object { $_ }) {
         $null = $roots.Add((Normalize-DedupPath $root))
     }
+    # Read provider configuration only once the volume and ancestor exclusions are known.
+    foreach ($base in @($env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }) {
+        $dropboxConfig = [IO.Path]::Combine($base, 'Dropbox', 'info.json')
+        try {
+            if (Test-DedupLocalPath -Path $dropboxConfig -CloudRoots @($roots)) {
+                $accounts = Read-DedupJson -Path $dropboxConfig
+                foreach ($account in $accounts.Values) {
+                    if ($account -is [Collections.IDictionary] -and $account['path']) {
+                        $null = $roots.Add((Normalize-DedupPath $account['path']))
+                    }
+                }
+            }
+        } catch { Write-Verbose "Could not read Dropbox configuration: $_" }
+    }
     # Resolve DOS short names from directory metadata without traversing excluded roots.
     $knownRoots = @($roots)
     foreach ($root in $knownRoots) {
-        if ($root.StartsWith('\\')) { continue }
+        if ($root.StartsWith('\\') -or !$root.Contains('~')) { continue }
         $parent = [IO.Path]::GetDirectoryName($root)
         if (!$parent) { continue }
         $canonicalParent = Resolve-DedupLocalSafePath -Path $parent -CloudRoots $knownRoots
@@ -181,11 +192,15 @@ function Resolve-DedupLocalSafePath {
     )
     $full = Normalize-DedupPath $Path
     if ($full.StartsWith('\\')) { return }
+    # Discovery already normalizes each root. Re-normalizing every prefix of every
+    # file in a large directory is expensive and can change relative-path meaning.
+    $comparison = [StringComparison]::OrdinalIgnoreCase
     foreach ($root in $CloudRoots) {
-        if (Test-DedupPathPrefix $full $root) { return }
+        if ($full.Equals($root, $comparison) -or $full.StartsWith(($root.TrimEnd('\') + '\'), $comparison)) { return }
     }
     $driveRoot = [IO.Path]::GetPathRoot($full)
     $canonical = $driveRoot
+    $hasAlias = $false
     $parts = @('') + $full.Substring($driveRoot.Length).Split('\', [StringSplitOptions]::RemoveEmptyEntries)
     for ($index = 0; $index -lt $parts.Count; $index++) {
         $part = $parts[$index]
@@ -195,14 +210,23 @@ function Resolve-DedupLocalSafePath {
             if ([DedupMaster.Native.DedupNativeV3]::IsUnsafe($metadata.Attributes, $metadata.ReparseTag)) { return }
             if ($part.Length) {
                 $canonical = [IO.Path]::Combine($canonical, $metadata.Name)
-                foreach ($root in $CloudRoots) {
-                    if (Test-DedupPathPrefix $canonical $root) { return }
+                if (!$metadata.Name.Equals($part, $comparison) -or $hasAlias) {
+                    $hasAlias = $true
+                    foreach ($root in $CloudRoots) {
+                        if ($canonical.Equals($root, $comparison) -or $canonical.StartsWith(($root.TrimEnd('\') + '\'), $comparison)) { return }
+                    }
                 }
             }
         } catch {
             $cause = $_.Exception.GetBaseException()
             if ($AllowMissing -and $index -gt 0 -and $cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -in 2,3) {
-                return [IO.Path]::Combine($canonical, ($parts[$index..($parts.Count - 1)] -join '\'))
+                $proposed = [IO.Path]::Combine($canonical, ($parts[$index..($parts.Count - 1)] -join '\'))
+                if ($hasAlias) {
+                    foreach ($root in $CloudRoots) {
+                        if ($proposed.Equals($root, $comparison) -or $proposed.StartsWith(($root.TrimEnd('\') + '\'), $comparison)) { return }
+                    }
+                }
+                return $proposed
             }
             return
         }

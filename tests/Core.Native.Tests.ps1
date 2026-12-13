@@ -19,8 +19,8 @@ Describe 'Native NTFS file operations' {
         $digest = $script:Native::HashFile($keeper, $false).SHA256
     }
 
-    It 'replaces a hidden read-only duplicate and verifies both NTFS peers' {
-        [IO.File]::SetAttributes($target, [IO.FileAttributes]'Hidden,ReadOnly')
+    It 'replaces a hidden read-only system duplicate and verifies both NTFS peers' {
+        [IO.File]::SetAttributes($target, [IO.FileAttributes]'Hidden,ReadOnly,System')
         $prior = $script:Native::GetIdentity($target)
         $canonical = $script:Native::GetIdentity($keeper)
         $canonical.FileSystem | Should -BeExactly 'NTFS'
@@ -48,11 +48,133 @@ Describe 'Native NTFS file operations' {
         $callback = [Func[string,string,bool]]$injectFailure
         $start = $script:Native.GetMethod('ReplaceWithHardlinkCore', $flags)
         $arguments = @($target, $keeper, $backup, $digest, $prior.InodeKey) | ForEach-Object { $_.PSObject.BaseObject }
-        { $start.Invoke($null, ($arguments + @($null, $null, $callback))) } |
+        { $start.Invoke($null, ($arguments + @($null, $null, $null, $null, $callback))) } |
             Should -Throw -ExpectedMessage '*CreateHardLink*'
         $script:Native::GetIdentity($target).InodeKey | Should -BeExactly $prior.InodeKey
         $script:Native::HashFile($target, $false).SHA256 | Should -BeExactly $digest
         [IO.File]::Exists($backup) | Should -BeFalse
+    }
+
+    It 'restores the original inode and late alternate stream after creating the new link' {
+        $prior = $script:Native::GetIdentity($target)
+        $flags = [Reflection.BindingFlags]'Static,NonPublic'
+        $create = $script:Native.GetMethod('CreateHardLinkW', $flags)
+        $injectStream = {
+            param($newPath, $existingPath)
+            if (!$create.Invoke($null, @($newPath.PSObject.BaseObject, $existingPath.PSObject.BaseObject, [IntPtr]::Zero))) {
+                return $false
+            }
+            # NTFS allows a writer sharing DELETE to open a different stream on the staged inode.
+            $stream = [IO.File]::Open("$($backup):late", 'CreateNew', 'Write', 'ReadWrite,Delete')
+            try { $stream.Write([byte[]](17, 18, 19)) } finally { $stream.Dispose() }
+            return $true
+        }.GetNewClosure()
+        $callback = [Func[string,string,bool]]$injectStream
+        $start = $script:Native.GetMethod('ReplaceWithHardlinkCore', $flags)
+        $arguments = @($target, $keeper, $backup, $digest, $prior.InodeKey) | ForEach-Object { $_.PSObject.BaseObject }
+        { $start.Invoke($null, ($arguments + @($null, $null, $null, $null, $callback))) } |
+            Should -Throw -ExpectedMessage '*SAFETY_ABORT_DRIFT*'
+        $script:Native::GetIdentity($target).InodeKey | Should -BeExactly $prior.InodeKey
+        $script:Native::GetIdentity($keeper).NumberOfLinks | Should -Be 1
+        [Convert]::ToHexString([IO.File]::ReadAllBytes("$($target):late")) | Should -BeExactly '111213'
+        $script:Native::HashFile($target, $false).SHA256 | Should -BeExactly $digest
+        [IO.File]::Exists($backup) | Should -BeFalse
+    }
+
+    It 'refuses a timestamp change even with matching bytes and inode at final native verification' {
+        $prior = $script:Native::GetIdentity($target)
+        $canonical = $script:Native::GetIdentity($keeper)
+        [IO.File]::SetLastWriteTimeUtc($target, [datetime]::UtcNow.AddDays(-1))
+        { $script:Native::MoveVerifiedFile($target, $backup, $digest, $prior.InodeKey, [string[]]@($target),
+            $prior.LastWriteTimeUtcTicks) } | Should -Throw -ExpectedMessage '*SAFETY_ABORT_DRIFT*'
+        { $script:Native::ReplaceWithHardlinkAtomic($target, $keeper, $backup, $digest,
+            $prior.InodeKey, $canonical.InodeKey, [string[]]@($keeper), $prior.LastWriteTimeUtcTicks,
+            $canonical.LastWriteTimeUtcTicks) } | Should -Throw -ExpectedMessage '*SAFETY_ABORT_DRIFT*'
+        $prior = $script:Native::GetIdentity($target)
+        [IO.File]::SetLastWriteTimeUtc($keeper, [datetime]::UtcNow.AddDays(-2))
+        { $script:Native::ReplaceWithHardlinkAtomic($target, $keeper, $backup, $digest,
+            $prior.InodeKey, $canonical.InodeKey, [string[]]@($keeper), $prior.LastWriteTimeUtcTicks,
+            $canonical.LastWriteTimeUtcTicks) } | Should -Throw -ExpectedMessage '*SAFETY_ABORT_DRIFT*'
+        $script:Native::GetIdentity($target).InodeKey | Should -BeExactly $prior.InodeKey
+        [IO.File]::Exists($backup) | Should -BeFalse
+    }
+
+    It 'preserves both originals if a sibling backup path is already occupied' {
+        $prior = $script:Native::GetIdentity($target)
+        [IO.File]::WriteAllText($backup, 'other data')
+        { $script:Native::ReplaceWithHardlinkAtomic($target, $keeper, $backup, $digest) } | Should -Throw
+        $script:Native::GetIdentity($target).InodeKey | Should -BeExactly $prior.InodeKey
+        $script:Native::GetIdentity($keeper).NumberOfLinks | Should -Be 1
+        [IO.File]::ReadAllText($backup) | Should -BeExactly 'other data'
+    }
+
+    It 'checks the actual open file handle before appending to a journal' {
+        $stream = [IO.File]::Open($target, 'Open', 'ReadWrite', 'Read')
+        try { $script:Native::AssertSingleLink($stream.SafeFileHandle) } finally { $stream.Dispose() }
+        $null = New-Item -ItemType HardLink -Path $backup -Target $target
+        $stream = [IO.File]::Open($target, 'Open', 'ReadWrite', 'Read')
+        try {
+            { $script:Native::AssertSingleLink($stream.SafeFileHandle) } | Should -Throw -ExpectedMessage '*SAFETY_ABORT*'
+        } finally { $stream.Dispose() }
+        $script:Native::HashFile($backup, $false).SHA256 | Should -BeExactly $digest
+    }
+
+    It 'rejects a junction ancestor for identity lookups and moves, even with a valid file digest' {
+        $destination = Join-Path $caseRoot 'folder'
+        $aliasPath = Join-Path $caseRoot 'alias'
+        $null = [IO.Directory]::CreateDirectory($destination)
+        $null = New-Item -ItemType Junction -Path $aliasPath -Target $destination
+        try {
+            $prior = $script:Native::GetIdentity($target)
+            $aliasTarget = Join-Path $aliasPath 'target.bin'
+            { $script:Native::MoveVerifiedFile($target, $aliasTarget, $digest, $prior.InodeKey) } |
+                Should -Throw -ExpectedMessage '*Unsafe directory*'
+            [IO.File]::Copy($keeper, (Join-Path $destination 'target.bin'))
+            { $script:Native::GetIdentity($aliasTarget) } | Should -Throw -ExpectedMessage '*Unsafe directory*'
+            [IO.File]::Exists($target) | Should -BeTrue
+        } finally { [IO.Directory]::Delete($aliasPath) }
+    }
+
+    It 'rejects a wildcard before treating it as a literal metadata request' {
+        { $script:Native::GetMetadata([IO.Path]::Combine($caseRoot, '*.bin')) } |
+            Should -Throw -ExpectedMessage '*Wildcard*'
+    }
+
+    It 'pins an empty directory and its ancestors until a verified directory lease closes' {
+        $parent = Join-Path $caseRoot 'parent'
+        $directory = Join-Path $parent 'empty'
+        $null = [IO.Directory]::CreateDirectory($directory)
+        $identity = $script:Native::GetDirectoryInodeKey("$directory\")
+        $lease = $script:Native::OpenVerifiedDirectory($directory, $identity)
+        try {
+            { [IO.Directory]::Move($directory, "$directory-renamed") } | Should -Throw
+            { [IO.Directory]::Move($parent, "$parent-renamed") } | Should -Throw
+            $script:Native::GetDirectoryInodeKey($directory) | Should -BeExactly $identity
+        } finally { $lease.Dispose() }
+        [IO.Directory]::Move($directory, "$directory-renamed")
+        $script:Native::GetDirectoryInodeKey("$directory-renamed") | Should -BeExactly $identity
+    }
+
+    It 'can pin a directory without listing it and refuses to guess about inaccessible children' {
+        $parent = Join-Path $caseRoot 'traverse'
+        $directory = Join-Path $parent 'empty'
+        $null = [IO.Directory]::CreateDirectory($directory)
+        $identity = $script:Native::GetDirectoryInodeKey($parent)
+        $initial = Get-Acl -LiteralPath $parent
+        $acl = Get-Acl -LiteralPath $parent
+        $principal = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $principal, [Security.AccessControl.FileSystemRights]::ListDirectory, 'Deny'))
+        try {
+            Set-Acl -LiteralPath $parent -AclObject $acl
+            { [IO.Directory]::GetDirectories($parent) } | Should -Throw
+            $lease = $script:Native::OpenVerifiedDirectory($parent, $identity)
+            try {
+                { [IO.Directory]::Move($parent, "$parent-renamed") } | Should -Throw
+                { $script:Native::GetDirectoryInodeKey($directory) } | Should -Throw
+            }
+            finally { $lease.Dispose() }
+        } finally { Set-Acl -LiteralPath $parent -AclObject $initial }
     }
 
     It 'refuses a duplicate held exclusively by another handle' {

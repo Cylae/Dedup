@@ -1,8 +1,9 @@
 function Read-DedupHashCache {
-    param([string]$StateDirectory)
+    param([string]$StateDirectory, [string[]]$CloudRoots)
+    if (!$PSBoundParameters.ContainsKey('CloudRoots')) { $CloudRoots = @(Get-DedupCloudRoots) }
     $cache = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-    $path = [IO.Path]::Combine((Get-DedupStateDirectory $StateDirectory), 'hash_cache.json')
-    if (!(Test-DedupLocalPath -Path $path -AllowMissing)) { throw "SAFETY_ABORT: Unsafe hash cache path: $path" }
+    $path = [IO.Path]::Combine((Get-DedupStateDirectory $StateDirectory -CloudRoots $CloudRoots), 'hash_cache.json')
+    if (!(Test-DedupLocalPath -Path $path -CloudRoots $CloudRoots -AllowMissing)) { throw "SAFETY_ABORT: Unsafe hash cache path: $path" }
     if (![IO.File]::Exists($path)) { return ,$cache }
     try {
         $snapshot = Read-DedupJson -Path $path
@@ -20,11 +21,12 @@ function Read-DedupHashCache {
 }
 
 function Save-DedupHashCache {
-    param([string]$StateDirectory, [Parameter(Mandatory)][Collections.IDictionary]$Cache)
-    $path = [IO.Path]::Combine((Get-DedupStateDirectory $StateDirectory), 'hash_cache.json')
+    param([string]$StateDirectory, [Parameter(Mandatory)][Collections.IDictionary]$Cache, [string[]]$CloudRoots)
+    if (!$PSBoundParameters.ContainsKey('CloudRoots')) { $CloudRoots = @(Get-DedupCloudRoots) }
+    $path = [IO.Path]::Combine((Get-DedupStateDirectory $StateDirectory -CloudRoots $CloudRoots), 'hash_cache.json')
     $longPath = [DedupMaster.Native.DedupNativeV3]::LongPath($path)
-    if (!(Test-DedupLocalPath -Path "$path.lock" -AllowMissing)) { throw "SAFETY_ABORT: Unsafe hash cache lock path: $path" }
-    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($longPath))
+    if (!(Test-DedupLocalPath -Path "$path.lock" -CloudRoots $CloudRoots -AllowMissing)) { throw "SAFETY_ABORT: Unsafe hash cache lock path: $path" }
+    New-DedupSafeDirectory -Path ([IO.Path]::GetDirectoryName($path)) -CloudRoots $CloudRoots
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     $lock = $null
     do {
@@ -35,7 +37,7 @@ function Save-DedupHashCache {
         }
     } until ($null -ne $lock)
     try {
-        $merged = Read-DedupHashCache -StateDirectory $StateDirectory
+        $merged = Read-DedupHashCache -StateDirectory $StateDirectory -CloudRoots $CloudRoots
         foreach ($entry in $Cache.GetEnumerator()) {
             if (!$merged.ContainsKey($entry.Key) -or [DateTimeOffset]$merged[$entry.Key].CachedAtUtc -le [DateTimeOffset]$entry.Value.CachedAtUtc) {
                 $merged[$entry.Key] = $entry.Value

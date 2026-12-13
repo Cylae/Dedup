@@ -1,8 +1,22 @@
+function Test-DedupStateEntry {
+    param([string]$Path, [string]$StateDirectory)
+
+    # Interrupted swaps can leave the sole original data under a sibling name.
+    if ($Path -match '\.dedup_bak_[0-9a-f]{32}$|\\(?:_DedupMaster_Quarantine|\$RECYCLE\.BIN)(?:\\|$)') { return $true }
+    if (!$StateDirectory) { return $false }
+    # StateDirectory may also contain user data. Reserve only the journal tree,
+    # operational files and their atomic write temporaries.
+    $prefix = $StateDirectory.TrimEnd('\') + '\'
+    return ($Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
+        $Path.Substring($prefix.Length) -match '^(?:manifests(?:\\|$)|(?:config\.json|hash_cache\.json(?:\.lock)?|last_scan_v3\.json)(?:\.[0-9a-f]{32}\.tmp)?$)')
+}
+
 function Get-DedupLocalInventory {
     [CmdletBinding()]
     param(
         [AllowEmptyCollection()] [string[]] $Paths,
         [string[]] $CloudRoots = @(),
+        [string] $StateDirectory,
         [long] $MinSizeBytes = 0,
         [switch] $IncludeEmpty,
         [string[]] $ExcludedExtensions = @(),
@@ -42,6 +56,7 @@ function Get-DedupLocalInventory {
         try {
             $path = Resolve-DedupLocalSafePath -Path $candidate -CloudRoots $CloudRoots
             if (-not $path -or -not $visited.Add($path)) { continue }
+            if (Test-DedupStateEntry -Path $path -StateDirectory $StateDirectory) { continue }
             $metadata = [DedupMaster.Native.DedupNativeV3]::GetMetadata($path)
             if ([DedupMaster.Native.DedupNativeV3]::IsUnsafe($metadata.Attributes, $metadata.ReparseTag)) { continue }
             if ($metadata.Attributes -band [uint32][System.IO.FileAttributes]::Directory) {
@@ -77,6 +92,7 @@ function Get-DedupInodeGroup {
     param(
         [AllowEmptyCollection()] [object[]] $Entries,
         [string[]] $CloudRoots = @(),
+        [string] $StateDirectory,
         [string[]] $ProtectedPaths = @(),
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
@@ -132,12 +148,19 @@ function Get-DedupInodeGroup {
         $allPeers.CopyTo($peerPaths)
         [Array]::Sort($peerPaths, [StringComparer]::OrdinalIgnoreCase)
         $protected = -not $enumerationComplete
+        $reserved = $false
         foreach ($peer in $peerPaths) {
-            if (Test-DedupProtectedPath -Path $peer -Source Local -ProtectedPaths $ProtectedPaths) {
-                $protected = $true
+            # An in-scope alias must not make an excluded cloud path readable.
+            if ((Test-DedupStateEntry -Path $peer -StateDirectory $StateDirectory) -or
+                ($identity.NumberOfLinks -gt 1 -and !(Test-DedupLocalPath -Path $peer -CloudRoots $CloudRoots))) {
+                $reserved = $true
                 break
             }
+            if (Test-DedupProtectedPath -Path $peer -Source Local -ProtectedPaths $ProtectedPaths) {
+                $protected = $true
+            }
         }
+        if ($reserved) { continue }
         $modified = [DateTime]::new($identity.LastWriteTimeUtcTicks, [DateTimeKind]::Utc)
         [pscustomobject]@{
             Source = 'Local'

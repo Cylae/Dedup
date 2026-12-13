@@ -148,11 +148,12 @@ function Invoke-DedupInteractiveReview {
             }
             if ($protected) {
                 $override = Read-Host 'This plan touches protected paths. Type OVERRIDE to continue'
-                if ($override -cne 'OVERRIDE') { continue }
+                if (![string]::Equals($override, 'OVERRIDE', [StringComparison]::Ordinal)) { continue }
             }
             $peers = [bool]($plan | Where-Object { $_.TargetSource -eq 'Local' -and $_.PeerCount -gt 1 })
-            if ($peers -and (Read-Host 'This will move all in-scope paths for each selected hardlinked inode. Type PEERS to continue') -cne 'PEERS') {
-                continue
+            if ($peers) {
+                $allow = Read-Host 'This will move all in-scope paths for each selected hardlinked inode. Type PEERS to continue'
+                if (![string]::Equals($allow, 'PEERS', [StringComparison]::Ordinal)) { continue }
             }
             $token = Read-Host 'Type EXECUTE to apply this plan'
             $arguments = @{

@@ -25,8 +25,10 @@ if ($PesterOnly) {
     return
 }
 
-$sources = @(Get-ChildItem -LiteralPath $repository -File -Recurse |
-    Where-Object Extension -In '.ps1','.psm1','.psd1','.cs')
+$sources = @(Get-ChildItem -LiteralPath $repository -File -Recurse -Force |
+    Where-Object { $_.Extension -in '.ps1','.psm1','.psd1','.cs','.json','.jsonl','.csv' -and
+        !$_.FullName.StartsWith((Join-Path $repository '.git\'), [StringComparison]::OrdinalIgnoreCase) } |
+    Sort-Object FullName)
 $powershell = @($sources | Where-Object Extension -In '.ps1','.psm1','.psd1')
 $issues = [Collections.Generic.List[string]]::new()
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -37,7 +39,10 @@ foreach ($file in $sources) {
         if ($bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191) {
             throw 'UTF-8 BOM found.'
         }
-        if ($utf8.GetString($bytes) -match '[^\x09\x0A\x0D\x20-\x7E]') { throw 'Unexpected non-ASCII source character.' }
+        $decoded = $utf8.GetString($bytes)
+        if ($file.Extension -in '.ps1','.psm1','.psd1','.cs' -and $decoded -match '[^\x09\x0A\x0D\x20-\x7E]') {
+            throw 'Unexpected non-ASCII source character.'
+        }
     } catch {
         $encodingIssueCount++
         $issues.Add("$($file.FullName): $_")
@@ -56,7 +61,12 @@ Write-Output "AST: $($powershell.Count) files, $syntaxIssueCount errors."
 Write-Output "Encoding: $($sources.Count) files, $encodingIssueCount violations."
 
 Import-Module PSScriptAnalyzer -MinimumVersion 1.24 -ErrorAction Stop
-$analysis = @(Invoke-ScriptAnalyzer -Path $repository -Recurse)
+# Use the exact AST inventory (including the portable build), and identify
+# any analyzer engine failure by filename. Do not silently drop a file.
+$analysis = @(foreach ($file in $powershell) {
+    try { Invoke-ScriptAnalyzer -Path $file.FullName -ErrorAction Stop }
+    catch { throw "PSScriptAnalyzer failed on $($file.FullName): $($_.Exception.Message)" }
+})
 foreach ($diagnostic in $analysis) {
     $issues.Add("$($diagnostic.ScriptName):$($diagnostic.Line): $($diagnostic.Severity) $($diagnostic.RuleName) $($diagnostic.Message)")
 }

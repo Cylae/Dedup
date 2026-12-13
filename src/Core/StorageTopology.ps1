@@ -3,6 +3,20 @@ function Get-DedupLogicalDisk {
     catch { throw "Cannot establish local volume safety from Win32_LogicalDisk: $_" }
 }
 
+function Get-DedupPhysicalDiskMatch {
+    param([Parameter(Mandatory)]$Disk, [AllowEmptyCollection()][object[]]$Physical)
+
+    # A bridge may expose the same serial for several units. Prefer a unique
+    # identifier and never assume the storage provider's DeviceId is DiskNumber.
+    foreach ($key in 'UniqueId','SerialNumber') {
+        $identifier = ([string]$Disk.$key).Trim()
+        if (!$identifier) { continue }
+        $candidates = @($Physical | Where-Object { ([string]$_.$key).Trim() -eq $identifier })
+        if ($candidates.Count -eq 1) { return $candidates[0] }
+        if ($candidates.Count -gt 1) { return }
+    }
+}
+
 function Get-DedupStorageTopology {
     param([string[]]$CloudRoots)
     if (!$PSBoundParameters.ContainsKey('CloudRoots')) { $CloudRoots = @(Get-DedupCloudRoots) }
@@ -31,11 +45,7 @@ function Get-DedupStorageTopology {
             $disk = $disks | Where-Object Number -EQ $partition.DiskNumber | Select-Object -First 1
         }
         if ($null -ne $disk) {
-            $identityMatches = @($physical | Where-Object {
-                ($disk.UniqueId -and $_.UniqueId -and $_.UniqueId.Trim() -eq $disk.UniqueId.Trim()) -or
-                ($disk.SerialNumber -and $_.SerialNumber -and $_.SerialNumber.Trim() -eq $disk.SerialNumber.Trim())
-            })
-            if ($identityMatches.Count -eq 1) { $media = $identityMatches[0] }
+            $media = Get-DedupPhysicalDiskMatch -Disk $disk -Physical $physical
         }
         $volume = $volumes | Where-Object DriveLetter -EQ $device.DeviceID | Select-Object -First 1
         [pscustomobject]@{

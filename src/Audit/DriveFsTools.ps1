@@ -1,3 +1,22 @@
+function Get-DedupInspectionScope {
+    param(
+        [string]$StateDirectory,
+        [System.Collections.IDictionary]$Config,
+        [string[]]$CustomCloudExclusions,
+        [string[]]$ProtectedPaths
+    )
+
+    $exclusions = @($CustomCloudExclusions; if ($Config) { $Config['CustomCloudExclusions'] })
+    $exclusions = @($exclusions | Where-Object { $_ })
+    $saved = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $exclusions
+    $exclusions += $saved.CustomCloudExclusions
+    $prefixes = @($ProtectedPaths; $saved.ProtectedPaths; if ($Config) { $Config['ProtectedPaths'] })
+    [pscustomobject]@{
+        CloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $exclusions)
+        ProtectedPaths = @($prefixes | Where-Object { $_ })
+    }
+}
+
 function Get-DedupDriveFsCacheSetting {
     param([string]$RegistryPath)
 
@@ -218,14 +237,20 @@ function Invoke-DriveFsCacheTool {
         [switch]$Live,
         [string]$ExecutionToken,
         [string[]]$CacheRoot,
-        [string]$StateDirectory = (Get-DedupStateDirectory),
-        [System.Collections.IDictionary]$Config
+        [string]$StateDirectory,
+        [System.Collections.IDictionary]$Config,
+        [string[]]$CustomCloudExclusions,
+        [string[]]$ProtectedPaths
     )
 
     $execute = Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken PURGE
     if ($execute -and $CacheRoot) { throw 'SAFETY_ABORT: Live purge accepts only DriveFS account cache locations discovered from Windows settings.' }
-    if (-not $Config) { $Config = Get-DedupConfig -StateDirectory $StateDirectory }
-    $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $Config.CustomCloudExclusions)
+    $scope = Get-DedupInspectionScope -StateDirectory $StateDirectory -Config $Config -CustomCloudExclusions $CustomCloudExclusions -ProtectedPaths $ProtectedPaths
+    $cloudRoots = $scope.CloudRoots
+    if ($execute) {
+        Assert-DedupStateScope -StateDirectory $StateDirectory -CloudRoots $cloudRoots
+        $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $cloudRoots
+    }
     $inventory = Get-DedupDriveFsCacheInventory -CloudRoots $cloudRoots -CacheRoot $CacheRoot
     $result = [pscustomobject]@{
         DryRun = -not $execute
@@ -244,9 +269,12 @@ function Invoke-DriveFsCacheTool {
     if ($inventory.Caches | Where-Object { $_.SkippedEntries -or $_.Errors.Count }) {
         throw 'SAFETY_ABORT: A cache contains unsafe entries or traversal errors.'
     }
-    $protectedPaths = @(Resolve-DedupProtectedPath -ProtectedPaths $Config.ProtectedPaths -CloudRoots $cloudRoots)
+    $prefixes = @(Resolve-DedupProtectedPath -ProtectedPaths $scope.ProtectedPaths -CloudRoots $cloudRoots)
     foreach ($cache in $inventory.Caches) {
-        foreach ($prefix in $protectedPaths) {
+        if (Test-DedupPathPrefix -Path $StateDirectory -Prefix $cache.CachePath) {
+            throw 'SAFETY_ABORT: Keep the recovery journal outside DriveFS caches.'
+        }
+        foreach ($prefix in $prefixes) {
             if ($prefix -notmatch '^[A-Za-z]:[\\/]|^\\\\') { continue }
             if ((Test-DedupPathPrefix -Path $cache.CachePath -Prefix $prefix -Source Local) -or
                 (Test-DedupPathPrefix -Path $prefix -Prefix $cache.CachePath -Source Local)) {
@@ -261,37 +289,47 @@ function Invoke-DriveFsCacheTool {
         return $result
     }
 
-    $gate = [Threading.Mutex]::new($false, 'Global\DedupMasterProV3Actions')
-    $held = $false
+    $gate = Enter-DedupMutation
     $restart = $false
     $processes = @()
     try {
-        try { $held = $gate.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
-        if (-not $held) { throw 'SAFETY_ABORT: Another mutation batch is already running.' }
         $processes = @(Get-DedupDriveFsProcess)
         $executable = Find-DedupDriveFsExecutable -Processes $processes -CloudRoots $cloudRoots
         if (-not $executable) { throw 'SAFETY_ABORT: A trusted GoogleDriveFS.exe could not be located for relaunch.' }
-        $restart = -not $processes.Count
         foreach ($process in $processes) {
             if ($process.HasExited) { continue }
-            if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(30000)) {
-                throw 'SAFETY_ABORT: Drive for desktop declined a clean close. Use Settings > Quit in its system-tray menu before retrying.'
+            if (-not (Test-DedupDriveFsExecutable -Path $process.MainModule.FileName -CloudRoots $cloudRoots)) {
+                throw 'SAFETY_ABORT: An unverified process is using the GoogleDriveFS name.'
             }
-            $restart = $true
         }
-        $restart = $true
-
         $wal = New-DedupWal -StateDirectory $StateDirectory
         $result.ManifestPath = $wal.Path
+        foreach ($process in $processes) {
+            if ($process.HasExited) { continue }
+            $stopRecord = [ordered]@{
+                OperationId = [guid]::NewGuid().ToString()
+                Action = 'StopDriveFs'
+                SourcePath = $process.MainModule.FileName
+                ProcessId = $process.Id
+            }
+            $restart = $true
+            Invoke-DedupJournaledOperation -Wal $wal -Record $stopRecord -Operation {
+                if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(30000)) {
+                    throw 'SAFETY_ABORT: Drive for desktop declined a clean close. Use Settings > Quit in its system-tray menu before retrying.'
+                }
+            }
+        }
         foreach ($cache in $inventory.Caches) {
             if (Test-DedupDriveFsRunning) { throw 'SAFETY_ABORT: Drive for desktop is running.' }
             $path = $cache.CachePath
             $inode = [DedupMaster.Native.DedupNativeV3]::GetDirectoryInodeKey($path)
-            $evidence = Get-DedupTreeEvidence -Path $path -CloudRoots $cloudRoots
+            $evidence = Get-DedupTreeEvidence -Path $path -CloudRoots $cloudRoots -ProtectedPaths $prefixes -RejectNamedStreams
             $quarantine = Get-DedupQuarantinePath -Path $path -SessionStamp $wal.SessionStamp
             $parent = [System.IO.Path]::GetDirectoryName($quarantine)
-            if (-not (Test-DedupLocalPath -Path $parent -CloudRoots $cloudRoots -AllowMissing)) {
-                throw "SAFETY_ABORT: Cache quarantine path is unsafe. $parent"
+            if (-not (Test-DedupLocalPath -Path $quarantine -CloudRoots $cloudRoots -AllowMissing) -or
+                (Test-DedupProtectedPath -Path $quarantine -Source Local -ProtectedPaths $prefixes) -or
+                (Test-DedupOccupiedPath -Path $quarantine)) {
+                throw "SAFETY_ABORT: Cache quarantine path is unsafe or occupied. $quarantine"
             }
             $record = [ordered]@{
                 OperationId = [guid]::NewGuid().ToString()
@@ -308,7 +346,19 @@ function Invoke-DriveFsCacheTool {
                     throw 'SAFETY_ABORT: DriveFS activity or unsafe access detected before the cache move.'
                 }
                 [DedupMaster.Native.DedupNativeV3]::MoveDirectory($path, $quarantine, $inode)
+                try {
+                    $moved = Get-DedupTreeEvidence -Path $quarantine -CloudRoots $cloudRoots -ProtectedPaths $prefixes -RejectNamedStreams
+                    if ($moved.Digest -ne $evidence.Digest -or (Test-DedupDriveFsRunning)) {
+                        throw 'Cache contents or DriveFS activity changed during the move.'
+                    }
+                } catch {
+                    $failure = $_.Exception.Message
+                    try { [DedupMaster.Native.DedupNativeV3]::MoveDirectory($quarantine, $path, $inode) }
+                    catch { throw "SAFETY_ABORT_DRIFT: $failure Cache retained at '$quarantine'. Rollback failed. $($_.Exception.Message)" }
+                    throw "SAFETY_ABORT_DRIFT: $failure Cache returned to '$path'."
+                }
             }
+            $restart = $true
             $result.Quarantined += [pscustomobject]@{ OriginalPath = $path; QuarantinePath = $quarantine; SizeBytes = $evidence.SizeBytes }
         }
         $result.Status = 'Quarantined'
@@ -325,15 +375,22 @@ function Invoke-DriveFsCacheTool {
                     if (-not (Test-DedupDriveFsExecutable -Path $executable -CloudRoots $cloudRoots)) {
                         throw 'The previously verified GoogleDriveFS.exe is no longer available or trusted.'
                     }
-                    Start-Process -FilePath $executable -WindowStyle Hidden
-                    $result.RelaunchRequested = $true
+                    $startRecord = [ordered]@{
+                        OperationId = [guid]::NewGuid().ToString()
+                        Action = 'StartDriveFs'
+                        SourcePath = $executable
+                    }
+                    Invoke-DedupJournaledOperation -Wal $wal -Record $startRecord -Operation {
+                        Start-Process -FilePath $executable -WindowStyle Hidden
+                        $result.RelaunchRequested = $true
+                    }
                 } catch {
                     $result.RelaunchError = $_.Exception.Message
                     Write-Warning "Drive for desktop relaunch failed. $($result.RelaunchError)"
                 }
             }
         } finally {
-            if ($held) { $gate.ReleaseMutex() }
+            $gate.ReleaseMutex()
             $gate.Dispose()
         }
     }

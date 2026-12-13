@@ -7,6 +7,6 @@ function Invoke-DedupHardlinkSwap {
 
     [DedupMaster.Native.DedupNativeV3]::ReplaceWithHardlinkAtomic(
         $Target.FullPath, $Survivor.FullPath, $BackupPath, $Target.SHA256, $Target.InodeKey, $Survivor.InodeKey,
-        [string[]]$Survivor.PeerPaths
+        [string[]]$Survivor.PeerPaths, $Target.LastWriteTimeUtcTicks, $Survivor.LastWriteTimeUtcTicks
     )
 }

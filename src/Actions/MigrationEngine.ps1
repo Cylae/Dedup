@@ -2,6 +2,8 @@ function Get-DedupTreeEvidence {
     param(
         [Parameter(Mandatory)][string]$Path,
         [string[]]$CloudRoots,
+        [string[]]$ProtectedPaths,
+        [switch]$RequireIndependentFiles,
         [switch]$AllowJunctions,
         [switch]$RejectNamedStreams,
         [ValidateRange(1, 8)][int]$HashWorkers = 1
@@ -85,6 +87,28 @@ function Get-DedupTreeEvidence {
     $size = 0L
     foreach ($file in $paths) {
         $hash = $entries[$file]
+        if ($hash.Identity.NumberOfLinks -gt 1) {
+            # A matching hash is not an independent migration copy when both
+            # names point at the same inode. Robocopy creates one file per path.
+            if ($RequireIndependentFiles) {
+                throw "SAFETY_ABORT_DRIFT: Migration destination contains a shared inode at '$file'."
+            }
+            $peers = [DedupMaster.Native.DedupNativeV3]::GetHardlinkPaths($file)
+            if ($peers.Length -ne $hash.Identity.NumberOfLinks -or
+                [DedupMaster.Native.DedupNativeV3]::GetIdentity($file).InodeKey -ne $hash.Identity.InodeKey) {
+                throw "SAFETY_ABORT_DRIFT: Hardlink graph changed for '$file'."
+            }
+            foreach ($peer in $peers) {
+                if (Test-DedupProtectedPath -Path $peer -Source Local -ProtectedPaths $ProtectedPaths) {
+                    throw "SAFETY_ABORT: Tree contains a hardlink to protected path '$peer'."
+                }
+                foreach ($excluded in $CloudRoots) {
+                    if (Test-DedupPathPrefix -Path $peer -Prefix $excluded -Source Local) {
+                        throw "SAFETY_ABORT: Tree contains a hardlink to excluded cloud path '$peer'."
+                    }
+                }
+            }
+        }
         $size += $hash.Identity.SizeBytes
         $files.Add([pscustomobject]@{
             RelativePath = [IO.Path]::GetRelativePath($root, $file)
@@ -131,11 +155,12 @@ function Get-DedupMigrationWorkerCount {
 function Invoke-DedupRobocopy {
     param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination)
 
-    $robocopy = (Get-Command -Name robocopy.exe -CommandType Application -ErrorAction Stop).Source
+    $robocopy = [IO.Path]::Combine([Environment]::SystemDirectory, 'robocopy.exe')
     $PSNativeCommandUseErrorActionPreference = $false
-    $arguments = @($Source, $Destination, '/E', '/XJ', '/SL', '/COPY:DAT', '/DCOPY:T', '/R:2', '/W:2', '/MT:8', '/XA:O', '/XC', '/XN', '/XO')
-    $messages = @(& $robocopy @arguments 2>&1)
-    if ($LASTEXITCODE -ge 8) { throw "Robocopy exited with code $LASTEXITCODE. $($messages -join [Environment]::NewLine)" }
+    $arguments = @($Source, $Destination, '/E', '/XJ', '/SL', '/COPY:DAT', '/DCOPY:T', '/R:2', '/W:2', '/MT:8',
+        '/XA:O', '/XC', '/XN', '/XO', '/NFL', '/NDL', '/NP')
+    $messages = @(& $robocopy @arguments 2>&1 | Select-Object -Last 32)
+    if ($LASTEXITCODE -lt 0 -or $LASTEXITCODE -ge 8) { throw "Robocopy exited with code $LASTEXITCODE. $($messages -join [Environment]::NewLine)" }
     return $LASTEXITCODE
 }
 
@@ -158,17 +183,18 @@ function Invoke-SafeFolderMigration {
         [Parameter(Mandatory)][Alias('Destination')][string]$DestinationPath,
         [string[]]$ProtectedPaths,
         [string[]]$CustomCloudExclusions,
-        [string]$StateDirectory = (Get-DedupStateDirectory),
+        [string]$StateDirectory,
         [ValidateSet('Quarantine', 'SameDriveQuarantine', 'RecycleBin')][string]$LocalDeleteMode = 'Quarantine',
         [switch]$Live,
         [string]$ExecutionToken
     )
 
     $execute = !$WhatIfPreference -and (Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken MIGRATE)
-    $config = Get-DedupConfig -StateDirectory $StateDirectory
-    if (-not $PSBoundParameters.ContainsKey('ProtectedPaths')) { $ProtectedPaths = $config.ProtectedPaths }
-    if (-not $PSBoundParameters.ContainsKey('CustomCloudExclusions')) { $CustomCloudExclusions = $config.CustomCloudExclusions }
-    $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $CustomCloudExclusions)
+    $config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions
+    $exclusions = @(@($config.CustomCloudExclusions; $CustomCloudExclusions) | Where-Object { $_ })
+    $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $exclusions)
+    Assert-DedupStateScope -StateDirectory $StateDirectory -CloudRoots $cloudRoots
+    $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     $source = Resolve-DedupLocalSafePath -Path $SourcePath -CloudRoots $cloudRoots
     $destination = Resolve-DedupLocalSafePath -Path $DestinationPath -CloudRoots $cloudRoots -AllowMissing
     if (-not $source -or -not $destination -or
@@ -178,7 +204,17 @@ function Invoke-SafeFolderMigration {
         (Test-DedupOccupiedPath -Path $destination)) {
         throw 'SAFETY_ABORT: Migration requires a safe non-root source and a new destination outside source ancestry.'
     }
-    foreach ($prefix in @(Resolve-DedupProtectedPath -ProtectedPaths $ProtectedPaths -CloudRoots $cloudRoots)) {
+    if ((Test-DedupPathPrefix -Path $StateDirectory -Prefix $source) -or
+        (Test-DedupPathPrefix -Path $StateDirectory -Prefix $destination)) {
+        throw 'SAFETY_ABORT: Keep the recovery journal outside both migration trees.'
+    }
+    foreach ($excluded in $cloudRoots) {
+        if (Test-DedupPathPrefix -Path $excluded -Prefix $destination) {
+            throw "SAFETY_ABORT: Migration destination contains excluded cloud path '$excluded'."
+        }
+    }
+    $prefixes = @(Resolve-DedupProtectedPath -ProtectedPaths @($config.ProtectedPaths; $ProtectedPaths) -CloudRoots $cloudRoots)
+    foreach ($prefix in $prefixes) {
         if ($prefix -notmatch '^[A-Za-z]:[\\/]|^\\\\') { continue }
         if ((Test-DedupPathPrefix -Path $source -Prefix $prefix -Source Local) -or
             (Test-DedupPathPrefix -Path $prefix -Prefix $source -Source Local)) {
@@ -193,7 +229,20 @@ function Invoke-SafeFolderMigration {
     $sourceWorkers = Get-DedupMigrationWorkerCount -Path $source -Topology $topology
     $destinationWorkers = Get-DedupMigrationWorkerCount -Path $destination -Topology $topology
     $sourceInode = [DedupMaster.Native.DedupNativeV3]::GetDirectoryInodeKey($source)
-    $sourceTree = Get-DedupTreeEvidence -Path $source -CloudRoots $cloudRoots -HashWorkers $sourceWorkers -AllowJunctions -RejectNamedStreams
+    $sourceOptions = @{
+        CloudRoots = $cloudRoots
+        ProtectedPaths = $prefixes
+        HashWorkers = $sourceWorkers
+        AllowJunctions = $true
+        RejectNamedStreams = $true
+    }
+    $destinationOptions = @{
+        CloudRoots = $cloudRoots
+        HashWorkers = $destinationWorkers
+        RequireIndependentFiles = $true
+        RejectNamedStreams = $true
+    }
+    $sourceTree = Get-DedupTreeEvidence -Path $source @sourceOptions
     $driveRoot = [IO.Path]::GetPathRoot($destination)
     $free = [IO.DriveInfo]::new($driveRoot).AvailableFreeSpace
     if ($free -lt $sourceTree.SizeBytes + 100MB) {
@@ -219,6 +268,12 @@ function Invoke-SafeFolderMigration {
     try {
     $wal = New-DedupWal -StateDirectory $StateDirectory
     $result.WalPath = $wal.Path
+    $quarantine = Get-DedupQuarantinePath -Path $source -SessionStamp $wal.SessionStamp
+    if (-not (Test-DedupLocalPath -Path $quarantine -CloudRoots $cloudRoots -AllowMissing) -or
+        (Test-DedupProtectedPath -Path $quarantine -Source Local -ProtectedPaths $prefixes) -or
+        (Test-DedupOccupiedPath -Path $quarantine)) {
+        throw 'SAFETY_ABORT: Migration quarantine path is unsafe or occupied.'
+    }
     $copy = [ordered]@{
         OperationId = [guid]::NewGuid().ToString()
         Action = 'MigrateCopy'
@@ -239,7 +294,7 @@ function Invoke-SafeFolderMigration {
             try {
                 $copy['DestinationInodeKey'] = $destinationLease.InodeKey
                 $result.RobocopyExitCode = Invoke-DedupRobocopy -Source $source -Destination $destination
-                $destinationTree = Get-DedupTreeEvidence -Path $destination -CloudRoots $cloudRoots -HashWorkers $destinationWorkers -RejectNamedStreams
+                $destinationTree = Get-DedupTreeEvidence -Path $destination @destinationOptions
                 Assert-DedupMigrationCopy -Expected $sourceTree -Actual $destinationTree
             }
             finally { $destinationLease.Dispose() }
@@ -247,7 +302,6 @@ function Invoke-SafeFolderMigration {
         finally { $sourceLease.Dispose() }
     }
     $destinationInode = $copy['DestinationInodeKey']
-    $quarantine = Get-DedupQuarantinePath -Path $source -SessionStamp $wal.SessionStamp
     $result.QuarantinePath = $quarantine
     if ($LocalDeleteMode -eq 'RecycleBin') {
         $root = [DedupMaster.Native.DedupNativeV3]::GetVolumeRoot($source)
@@ -268,16 +322,16 @@ function Invoke-SafeFolderMigration {
     Invoke-DedupJournaledOperation -Wal $wal -Record $move -Operation {
         $destinationLease = [DedupMaster.Native.DedupNativeV3]::OpenVerifiedDirectory($destination, $destinationInode)
         try {
-        $fresh = Get-DedupTreeEvidence -Path $source -CloudRoots $cloudRoots -HashWorkers $sourceWorkers -AllowJunctions -RejectNamedStreams
+        $fresh = Get-DedupTreeEvidence -Path $source @sourceOptions
         if ($fresh.Digest -ne $sourceTree.Digest) { throw 'SAFETY_ABORT_DRIFT: Source content changed during migration.' }
-        $destinationTree = Get-DedupTreeEvidence -Path $destination -CloudRoots $cloudRoots -HashWorkers $destinationWorkers -RejectNamedStreams
+        $destinationTree = Get-DedupTreeEvidence -Path $destination @destinationOptions
         Assert-DedupMigrationCopy -Expected $fresh -Actual $destinationTree
         New-DedupSafeDirectory -Path ([IO.Path]::GetDirectoryName($quarantine)) -CloudRoots $cloudRoots
         [DedupMaster.Native.DedupNativeV3]::MoveDirectory($source, $quarantine, $sourceInode)
         try {
-            $moved = Get-DedupTreeEvidence -Path $quarantine -CloudRoots $cloudRoots -HashWorkers $sourceWorkers -AllowJunctions -RejectNamedStreams
+            $moved = Get-DedupTreeEvidence -Path $quarantine @sourceOptions
             if ($moved.Digest -ne $sourceTree.Digest) { throw 'Quarantined source tree changed during the move.' }
-            $destinationTree = Get-DedupTreeEvidence -Path $destination -CloudRoots $cloudRoots -HashWorkers $destinationWorkers -RejectNamedStreams
+            $destinationTree = Get-DedupTreeEvidence -Path $destination @destinationOptions
             Assert-DedupMigrationCopy -Expected $moved -Actual $destinationTree
         }
         catch {

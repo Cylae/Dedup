@@ -55,16 +55,33 @@ function Invoke-DedupConsoleMenu {
     [CmdletBinding()]
     param(
         [switch]$Live,
-        [string]$StateDirectory = (Get-DedupStateDirectory),
+        [string]$StateDirectory,
         [System.Collections.IDictionary]$Config,
         [string]$OutputDir,
         [string[]]$LocalPaths,
         [string]$DriveRemote,
+        [ValidateRange(0.0, 8796093022207.0)][double]$MinSizeMB,
+        [ValidateSet('Newest','Oldest','LocalFirst','DriveFirst','ShortestPath')][string]$KeepPolicy,
+        [ValidateSet('Quarantine','RecycleBin')][string]$LocalDeleteMode,
+        [string[]]$ProtectedPaths,
+        [string[]]$ExcludedExtensions,
+        [string[]]$CustomCloudExclusions,
+        [switch]$IncludeEmpty,
+        [ValidateRange(1, 86400)][int]$DriveTimeoutSeconds = 3600,
+        [ValidateSet('Json','Csv')][string]$ReportFormat = 'Json',
         [switch]$ExportReport
     )
 
-    $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory
-    if (-not $Config) { $Config = Get-DedupConfig -StateDirectory $StateDirectory }
+    if (-not $Config) { $Config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions }
+    $Config = [ordered]@{} + $Config
+    if ($PSBoundParameters.ContainsKey('MinSizeMB')) { $Config.MinSizeMB = $MinSizeMB }
+    if ($KeepPolicy) { $Config.KeepPolicy = $KeepPolicy }
+    if ($LocalDeleteMode) { $Config.LocalDeleteMode = $LocalDeleteMode }
+    $Config.ProtectedPaths = @($Config.ProtectedPaths) + ($ProtectedPaths ?? @())
+    $Config.ExcludedExtensions = @($Config.ExcludedExtensions) + ($ExcludedExtensions ?? @())
+    $Config.CustomCloudExclusions = @($Config.CustomCloudExclusions) + ($CustomCloudExclusions ?? @())
+    $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $Config.CustomCloudExclusions)
+    $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     $liveSession = [bool]($Live -and -not $WhatIfPreference)
     $scan = $null
     $scanOptions = @{
@@ -76,6 +93,9 @@ function Invoke-DedupConsoleMenu {
         ExcludedExtensions = $Config.ExcludedExtensions
         CustomCloudExclusions = $Config.CustomCloudExclusions
         ExportReport = $ExportReport
+        ReportFormat = $ReportFormat
+        DriveTimeoutSeconds = $DriveTimeoutSeconds
+        IncludeEmpty = $IncludeEmpty
     }
     while ($true) {
         try {
@@ -98,7 +118,7 @@ function Invoke-DedupConsoleMenu {
                 '2' {
                     $scope = Read-DedupScope -LocalPaths $LocalPaths -DriveRemote $DriveRemote
                     $cacheToken = if ($liveSession) { Read-Host 'Type EXECUTE to save the scan and hash caches (blank previews)' }
-                    $persistScan = $cacheToken -ceq 'EXECUTE'
+                    $persistScan = [string]::Equals($cacheToken, 'EXECUTE', [StringComparison]::Ordinal)
                     $scan = Invoke-DedupScan @scanOptions @scope -Live:$persistScan -ExecutionToken $cacheToken
                     Show-DedupConsoleResult -Result $scan.Statistics
                     $reviewArgs = @{
@@ -122,11 +142,13 @@ function Invoke-DedupConsoleMenu {
                     $strategy = $strategies[(Get-DedupReviewIndex -Text (Read-Host 'Choose the Auto-Pilot strategy') -Count $strategies.Count)]
                     $allowPeers = $false
                     if ($strategy -in 'SmartQuarantine', 'QuarantineOnly') {
-                        $allowPeers = (Read-Host 'Type PEERS to include targets with all hardlink paths in scan scope (blank skips such targets)') -ceq 'PEERS'
+                        $allow = Read-Host 'Type PEERS to include targets with all hardlink paths in scan scope (blank skips such targets)'
+                        $allowPeers = [string]::Equals($allow, 'PEERS', [StringComparison]::Ordinal)
                     }
                     $autoArgs = @{
                         Scan = $scan
                         AutoStrategy = $strategy
+                        ExportReport = [bool]($liveSession -or $ExportReport)
                         OutputDir = $OutputDir
                         StateDirectory = $StateDirectory
                         KeepPolicy = $Config.KeepPolicy
@@ -141,7 +163,7 @@ function Invoke-DedupConsoleMenu {
                     } else {
                         Write-Information "Preflight preview contains $($preview.Plan.Count) operations." -InformationAction Continue
                         if ($preview.Plan.Count) {
-                            $planText = $preview.Plan | Format-Table Action, TargetPath, SurvivorPath, SizeBytes -Wrap | Out-String -Width 180
+                            $planText = $preview.Plan | Format-Table Action, TargetPath, SurvivorPath, SizeBytes, PeerCount -Wrap | Out-String -Width 180
                             Write-Information $planText -InformationAction Continue
                         }
                     }
@@ -167,7 +189,7 @@ function Invoke-DedupConsoleMenu {
                     Show-DedupConsoleResult -Result (Invoke-SafeFolderMigration @migrationArgs)
                     if ($liveSession) {
                         $token = Read-Host 'Type MIGRATE to copy, verify and quarantine the source'
-                        if ($token -ceq 'MIGRATE') { $scan = $null }
+                        if ([string]::Equals($token, 'MIGRATE', [StringComparison]::Ordinal)) { $scan = $null }
                         Show-DedupConsoleResult -Result (Invoke-SafeFolderMigration @migrationArgs -Live -ExecutionToken $token)
                     }
                 }
@@ -179,12 +201,12 @@ function Invoke-DedupConsoleMenu {
                     if ($liveSession -and $preview.Caches.Count) {
                         Write-Warning 'Confirm Drive for desktop reports all files synced. Offline edits and unsynced uploads can reside in the cache.'
                         $token = Read-Host 'Type PURGE to move the active caches to reversible quarantine'
-                        if ($token -ceq 'PURGE') { $scan = $null }
+                        if ([string]::Equals($token, 'PURGE', [StringComparison]::Ordinal)) { $scan = $null }
                         Show-DedupConsoleResult -Result (Invoke-DriveFsCacheTool -StateDirectory $StateDirectory -Config $Config -Live -ExecutionToken $token)
                     }
                 }
                 '6' {
-                    $manifests = @(Restore-DedupQuarantine -StateDirectory $StateDirectory -List)
+                    $manifests = @(Restore-DedupQuarantine -StateDirectory $StateDirectory -CustomCloudExclusions $Config.CustomCloudExclusions -List)
                     if (-not $manifests.Count) {
                         Write-Information 'No quarantine manifests found.' -InformationAction Continue
                         continue
@@ -206,7 +228,7 @@ function Invoke-DedupConsoleMenu {
                         $operations = ([string](Read-Host 'Operation IDs to restore (comma-separated, blank restores all eligible items)')).Trim()
                         if ($operations) { $restoreArgs.OperationId = @($operations -split '\s*,\s*' | ForEach-Object { [guid]$_ }) }
                         $token = Read-Host 'Type RESTORE to execute'
-                        if ($token -ceq 'RESTORE') { $scan = $null }
+                        if ([string]::Equals($token, 'RESTORE', [StringComparison]::Ordinal)) { $scan = $null }
                         Show-DedupConsoleResult -Result (Restore-DedupQuarantine @restoreArgs -Live -ExecutionToken $token)
                     }
                 }
@@ -214,7 +236,8 @@ function Invoke-DedupConsoleMenu {
                     if ($liveSession) {
                         $liveSession = $false
                     } elseif (-not $WhatIfPreference) {
-                        $liveSession = (Read-Host 'Type LIVE to enable live actions for this launch') -ceq 'LIVE'
+                        $token = Read-Host 'Type LIVE to enable live actions for this launch'
+                        $liveSession = [string]::Equals($token, 'LIVE', [StringComparison]::Ordinal)
                     }
                 }
                 'q' { return }

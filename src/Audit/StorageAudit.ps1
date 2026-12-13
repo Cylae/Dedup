@@ -112,8 +112,8 @@ function Get-DedupAuditDiskUsage {
         SectorFormat = $sectorFormat
         SizeBytes = $Disk.Size
         SizeIec = Format-DedupIecSize $Disk.Size
-        PartitionedBytes = if ($Partitions.Count) { $allocated }
-        PartitionedIec = if ($Partitions.Count) { Format-DedupIecSize $allocated }
+        PartitionedBytes = if ($Partitions.Count -or $Disk.PartitionStyle -eq 'RAW') { $allocated }
+        PartitionedIec = if ($Partitions.Count -or $Disk.PartitionStyle -eq 'RAW') { Format-DedupIecSize $allocated }
         LargestFreeExtentBytes = $Disk.LargestFreeExtent
         LargestFreeExtentIec = Format-DedupIecSize $Disk.LargestFreeExtent
         OutsidePartitionExtents = @(if ($Partitions.Count -or $Disk.PartitionStyle -eq 'RAW') { $gaps.ToArray() })
@@ -152,7 +152,7 @@ function Get-DedupAuditTopology {
             $association = 'Cloud mount excluded'
         } elseif ($null -ne $volume.DiskNumber -and $virtual.Map.ContainsKey($volume.DiskNumber)) {
             $members = @($virtual.Map[$volume.DiskNumber])
-            $association = 'MSFT_VirtualDisk to MSFT_PhysicalDisk association'
+            $association = if ($members.Count) { 'MSFT_VirtualDisk to MSFT_PhysicalDisk association' } else { 'Virtual disk members unavailable' }
         } elseif ($volume.PhysicalDisk) {
             $members = @($volume.PhysicalDisk | ForEach-Object { Get-DedupAuditPhysicalDisk -Disk $_ })
             $association = 'Storage provider disk identity'
@@ -419,12 +419,13 @@ function Invoke-StorageAudit {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [string]$OutputDir,
-        [string]$StateDirectory = (Get-DedupStateDirectory),
-        [System.Collections.IDictionary]$Config
+        [string]$StateDirectory,
+        [System.Collections.IDictionary]$Config,
+        [string[]]$CustomCloudExclusions
     )
 
-    if (-not $Config) { $Config = Get-DedupConfig -StateDirectory $StateDirectory }
-    $cloudRoots = @(Get-DedupCloudRoots -CustomCloudExclusions $Config.CustomCloudExclusions)
+    $scope = Get-DedupInspectionScope -StateDirectory $StateDirectory -Config $Config -CustomCloudExclusions $CustomCloudExclusions
+    $cloudRoots = $scope.CloudRoots
     $reportTarget = if ($OutputDir) { $OutputDir } else { 'the Desktop' }
     $exportReports = $PSCmdlet.ShouldProcess($reportTarget, 'Export text and JSON storage audit reports')
     if ($exportReports) {
@@ -452,7 +453,7 @@ function Invoke-StorageAudit {
         SchemaVersion = 3
         System = $system
         Topology = Get-DedupAuditTopology -Topology $topology
-        Smart = Get-DedupSmartTelemetry -PhysicalDisks $topology.PhysicalDisks -IsAdmin $system.IsAdmin
+        Smart = Get-DedupSmartTelemetry -PhysicalDisks $topology.PhysicalDisks -IsAdmin $system.IsAdmin -CloudRoots $cloudRoots
         Devices = Get-DedupAuditDeviceInventory
         VolumeServices = [pscustomobject]@{
             MountPoints = Get-DedupAuditSystemCommand -Name mountvol.exe
@@ -479,11 +480,14 @@ function Invoke-StorageAudit {
     $jsonPath = Join-Path $outputPath "Storage_Audit_$stamp.json"
     $text = ConvertTo-DedupAuditText -Report $snapshot
     $json = ConvertTo-Json -InputObject $snapshot -Depth 64
-    [void][System.IO.Directory]::CreateDirectory([DedupMaster.Native.DedupNativeV3]::LongPath($outputPath))
-    if (-not (Test-DedupLocalPath -Path $outputPath -CloudRoots $cloudRoots)) {
-        throw "SAFETY_ABORT: Audit report destination became unsafe. $outputPath"
+    New-DedupSafeDirectory -Path $outputPath -CloudRoots $cloudRoots
+    $inode = [DedupMaster.Native.DedupNativeV3]::GetDirectoryInodeKey($outputPath)
+    $lease = [DedupMaster.Native.DedupNativeV3]::OpenVerifiedDirectory($outputPath, $inode)
+    try {
+        Write-DedupAuditFile -Path $textPath -Content $text
+        Write-DedupAuditFile -Path $jsonPath -Content ($json + [Environment]::NewLine)
+    } finally {
+        $lease.Dispose()
     }
-    Write-DedupAuditFile -Path $textPath -Content $text
-    Write-DedupAuditFile -Path $jsonPath -Content ($json + [Environment]::NewLine)
     [pscustomobject]@{ TextPath = $textPath; JsonPath = $jsonPath; Snapshot = $snapshot }
 }
