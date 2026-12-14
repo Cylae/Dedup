@@ -1,5 +1,7 @@
 # Architecture and verification
 
+Read [Architecture decisions](architecture.md) for the approval flow, dependency rules and failure boundaries.
+
 ## Source layout
 
 | Path | Responsibility |
@@ -75,6 +77,12 @@ Commit your changes before the clean-room run. The gate rejects an unclean check
 
 ### Add a module file to the portable build
 
-Put the script under `src/` and insert its relative path in the literal `$sourceFiles` array in `DedupMasterPro.psm1`. Use forward slashes and place dependencies before their callers. The builder reads the array from the PowerShell syntax tree without executing the module. New folders need no separate registration. Keep the launcher import and native loader in sync with the builder. Run `Invoke-Pester ./tests/Build.Tests.ps1` after changing either.
+Put the script under `src/` and insert its relative path in the literal `$sourceFiles` array in `DedupMasterPro.psm1`. Use forward slashes and place dependencies before their callers. Each source file should contain only function definitions. The builder reads the array from the PowerShell syntax tree without executing the module. New folders need no separate registration. Keep the launcher import and native loader in sync with the builder.
+
+```powershell
+Invoke-Pester -Path ./tests/Architecture.Tests.ps1,./tests/Build.Tests.ps1
+```
+
+The architecture tests compare the module list with the source tree, check for duplicate function names and flag direct calls to functions defined in later files. Dynamic calls such as CLI mode dispatch still need functional tests.
 
 The tests use isolated NTFS fixtures for hardlink graphs, the link ceiling, locking, long paths, drift, recovery, collision protection, and migration checks. They use an executable rclone fixture for streamed inventory, command failures, and remote drift. The migration suite exercises real Robocopy and injects corruption at the copy boundary. Coverage of physical cross-volume behavior, live Drive accounts, elevated hardware telemetry, and graceful shutdown of a running DriveFS client depends on the host and available services.

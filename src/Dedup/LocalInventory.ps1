@@ -94,6 +94,7 @@ function Get-DedupInodeGroup {
         [string[]] $CloudRoots = @(),
         [string] $StateDirectory,
         [string[]] $ProtectedPaths = @(),
+        [string[]] $ExcludedExtensions = @(),
         [System.Threading.CancellationToken] $CancellationToken = [System.Threading.CancellationToken]::None
     )
 
@@ -151,7 +152,8 @@ function Get-DedupInodeGroup {
         $reserved = $false
         foreach ($peer in $peerPaths) {
             # An in-scope alias must not make an excluded cloud path readable.
-            if ((Test-DedupStateEntry -Path $peer -StateDirectory $StateDirectory) -or
+            if ([IO.Path]::GetExtension($peer).ToLowerInvariant() -in $ExcludedExtensions -or
+                (Test-DedupStateEntry -Path $peer -StateDirectory $StateDirectory) -or
                 ($identity.NumberOfLinks -gt 1 -and !(Test-DedupLocalPath -Path $peer -CloudRoots $CloudRoots))) {
                 $reserved = $true
                 break

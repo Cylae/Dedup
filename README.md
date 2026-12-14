@@ -23,13 +23,14 @@ $reports = Join-Path $env:LOCALAPPDATA 'DedupMaster-Reports'
 .\DedupMaster.ps1 -AutoMode -AutoStrategy QuarantineOnly -LocalPaths $local -OutputDir $reports
 ```
 
-By default, the audit and AutoPilot write their reports to your Desktop. Set `-OutputDir` to a local path when your Desktop is cloud-backed. AutoPilot exports a CSV so you can review each target and survivor before live execution.
+Use a local `-OutputDir` if your Desktop is cloud-backed. To approve the exact AutoPilot rows you reviewed, use option `3` in a live menu session. A separate CLI invocation builds a fresh plan. See [AutoPilot](docs/commands.md#autopilot) for the differences.
 
 ## Documentation
 
 - [Commands and configuration](docs/commands.md) covers the menu, module API, CLI options, and runnable examples.
 - [Storage operations and recovery](docs/operations.md) covers audit outputs, hardlinks, migration, DriveFS caches, and restoration.
-- [Architecture and verification](docs/development.md) covers the source layout, scan stages, state files, tests, and portable build.
+- [Architecture decisions](docs/architecture.md) explains how a duplicate becomes an approved action, what can fail, and where to extend the code.
+- [Development and verification](docs/development.md) covers the source layout, scan stages, state files, tests, and portable build.
 
 ## Build and verify
 

@@ -1,8 +1,3 @@
-function Get-DedupLogicalDisk {
-    try { Get-CimInstance -ClassName Win32_LogicalDisk -OperationTimeoutSec 15 }
-    catch { throw "Cannot establish local volume safety from Win32_LogicalDisk: $_" }
-}
-
 function Get-DedupPhysicalDiskMatch {
     param([Parameter(Mandatory)]$Disk, [AllowEmptyCollection()][object[]]$Physical)
 

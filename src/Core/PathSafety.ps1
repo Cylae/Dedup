@@ -1,3 +1,8 @@
+function Get-DedupLogicalDisk {
+    try { Get-CimInstance -ClassName Win32_LogicalDisk -OperationTimeoutSec 15 }
+    catch { throw "Cannot establish local volume safety from Win32_LogicalDisk: $_" }
+}
+
 function Test-DedupDrivePath {
     param([string]$Path)
     return ($Path -notmatch '^[A-Za-z]:' -and
@@ -232,4 +237,28 @@ function Resolve-DedupLocalSafePath {
         }
     }
     return $canonical
+}
+
+function New-DedupSafeDirectory {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'The action caller enforces the execution token and durable intent before working directory creation. Reports are explicit outputs.')]
+    param([Parameter(Mandatory)][string]$Path, [string[]]$CloudRoots)
+
+    if (-not (Test-DedupLocalPath -Path $Path -CloudRoots $CloudRoots -AllowMissing)) {
+        throw "SAFETY_ABORT: Unsafe destination directory '$Path'."
+    }
+    [void][IO.Directory]::CreateDirectory([DedupMaster.Native.DedupNativeV3]::LongPath($Path))
+    if (-not (Test-DedupLocalPath -Path $Path -CloudRoots $CloudRoots)) {
+        throw "SAFETY_ABORT: Destination directory changed '$Path'."
+    }
+}
+
+function Test-DedupOccupiedPath {
+    param([Parameter(Mandatory)][string]$Path)
+
+    try {
+        [void][IO.File]::GetAttributes([DedupMaster.Native.DedupNativeV3]::LongPath($Path))
+        return $true
+    }
+    catch [IO.FileNotFoundException] { return $false }
+    catch [IO.DirectoryNotFoundException] { return $false }
 }

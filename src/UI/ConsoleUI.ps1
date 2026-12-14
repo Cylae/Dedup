@@ -52,7 +52,7 @@ function Show-DedupConsoleResult {
 }
 
 function Invoke-DedupConsoleMenu {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [switch]$Live,
         [string]$StateDirectory,
@@ -148,6 +148,7 @@ function Invoke-DedupConsoleMenu {
                     $autoArgs = @{
                         Scan = $scan
                         AutoStrategy = $strategy
+                        ExcludedExtensions = $Config.ExcludedExtensions
                         ExportReport = [bool]($liveSession -or $ExportReport)
                         OutputDir = $OutputDir
                         StateDirectory = $StateDirectory
@@ -169,7 +170,21 @@ function Invoke-DedupConsoleMenu {
                     }
                     if ($liveSession -and $preview.Plan.Count) {
                         $token = Read-Host 'Review the CSV. Type EXECUTE to apply the plan'
-                        $result = Invoke-DedupAutoPilot @autoArgs -Live -ExecutionToken $token
+                        # Bind approval to the rows shown. Replanning could select a different survivor.
+                        if (!(Confirm-DedupExecution -Live:$liveSession -ExecutionToken $token -RequiredToken EXECUTE)) { continue }
+                        if (!$PSCmdlet.ShouldProcess("$($preview.Plan.Count) reviewed duplicate actions", $strategy)) { continue }
+                        $batch = @{
+                            Scan = $scan
+                            Plan = $preview.Plan
+                            Live = $true
+                            ExecutionToken = $token
+                            PersistScan = $true
+                        }
+                        foreach ($name in 'StateDirectory','KeepPolicy','LocalDeleteMode','ProtectedPaths',
+                                'CustomCloudExclusions','ExcludedExtensions','AllowPeerRemoval') {
+                            $batch[$name] = $autoArgs[$name]
+                        }
+                        $result = Invoke-DedupActionBatch @batch
                         if ($result.ScanSnapshotError) { Write-Warning "Scan snapshot could not be saved. $($result.ScanSnapshotError)" }
                         Write-Information "Completed $($result.Results.Count) operations. Manifest $($result.WalPath)" -InformationAction Continue
                     }

@@ -1,22 +1,3 @@
-function Get-DedupPairAlgorithm {
-    param([Parameter(Mandatory)]$Survivor, [Parameter(Mandatory)]$Target)
-
-    if ($Survivor.SizeBytes -ne $Target.SizeBytes) {
-        throw 'SAFETY_ABORT: Scan entries have different file lengths.'
-    }
-    if ($Survivor.SHA256 -and $Target.SHA256) {
-        if ($Survivor.SHA256 -ne $Target.SHA256) {
-            throw 'SAFETY_ABORT: Scan entries have different SHA-256 digests.'
-        }
-        return 'SHA256'
-    }
-    if (($Survivor.Source -eq 'Drive' -or $Target.Source -eq 'Drive') -and
-        $Survivor.MD5 -and $Target.MD5 -and $Survivor.MD5 -eq $Target.MD5) {
-        return 'MD5'
-    }
-    throw 'SAFETY_ABORT: The entries do not have a matching supported digest.'
-}
-
 function Test-DedupEntryPath {
     param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)][string]$Path)
 
@@ -132,15 +113,4 @@ function Assert-DedupPeerPolicy {
     if ($expected.Count) {
         throw "SAFETY_ABORT_DRIFT: Hardlink peer changed for '$($Entry.FullPath)'."
     }
-}
-
-function Test-DedupEntryProtection {
-    param([Parameter(Mandatory)]$Entry, [string[]]$ProtectedPaths)
-
-    if ($Entry.IsProtected) { return $true }
-    $paths = if ($Entry.Source -eq 'Local') { @($Entry.FullPath) + @($Entry.PeerPaths) } else { @($Entry.FullPath) }
-    foreach ($path in $paths) {
-        if (Test-DedupProtectedPath -Path $path -Source $Entry.Source -ProtectedPaths $ProtectedPaths) { return $true }
-    }
-    return $false
 }

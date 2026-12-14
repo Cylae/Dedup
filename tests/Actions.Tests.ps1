@@ -163,6 +163,7 @@ Describe 'Guarded duplicate actions on NTFS' {
         $last = $scan.Groups[0].Survivor
         $fake = [pscustomobject]@{
             GroupId = $scan.Groups[0].Id; Action = 'QuarantineLocal'; TargetPath = $last.FullPath; SurvivorPath = $last.FullPath
+            TargetSource = 'Local'; SurvivorSource = 'Local'
         }
         InModuleScope DedupMasterPro -Parameters @{ Scan = $scan; Row = $fake; State = $TestDrive } {
             { Invoke-DedupActionBatch -Scan $Scan -Plan @($Row) -Live -ExecutionToken EXECUTE -StateDirectory $State } |

@@ -259,7 +259,7 @@ function Invoke-DedupScan {
         $driveEntries = @($bucket | Where-Object Source -EQ 'Drive')
         $localEntries = @($bucket | Where-Object Source -EQ 'Local')
         $inodes = @(Get-DedupInodeGroup -Entries $localEntries -CloudRoots $cloudRoots -ProtectedPaths $ProtectedPaths `
-                -StateDirectory $StateDirectory -CancellationToken $CancellationToken)
+                -ExcludedExtensions $extensions -StateDirectory $StateDirectory -CancellationToken $CancellationToken)
         $statistics.CandidateInodes += $inodes.Count
         foreach ($inode in $inodes) {
             $extraLinks = [Math]::Max(0, $inode.PeerPaths.Count - 1)

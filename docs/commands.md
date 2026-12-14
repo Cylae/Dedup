@@ -67,7 +67,11 @@ $batch = .\DedupMaster.ps1 -AutoMode -AutoStrategy QuarantineOnly `
 $batch.WalPath
 ```
 
-AutoPilot builds the plan again before a live batch, so it uses the current scan and live verification. Review the live batch's CSV and journal when reconciling its results. The module command accepts `-Scan $scan` to plan from an in-memory scan. Live verification still checks each candidate. `-LocalDeleteMode RecycleBin` requests Shell recycling for eligible local targets. The default is `Quarantine`.
+**Separate CLI runs build separate plans.** New files, policy changes or different timestamps can change the targets between runs. The module command accepts `-Scan $scan` to reuse an in-memory scan. Current saved and per-call extension exclusions apply to both targets and survivors. If any known hardlink name has an excluded extension, the inode is ineligible, even when that name lies outside the scan roots.
+
+**To approve the displayed rows**, enable live mode in the menu and choose option `3`. Review the generated CSV before typing `EXECUTE`. The menu keeps those rows in memory. Editing the CSV has no effect. If a target becomes protected before execution, the batch stops. Review the policy and start a fresh scan before retrying.
+
+The batch checks the complete plan for conflicts before the first operation. Live verification then checks each pair immediately before acting. A later lock or content change can leave earlier operations committed. Use the journal named in the error to [inspect recovery options](operations.md). `-LocalDeleteMode RecycleBin` requests Shell recycling for eligible local targets. The default is `Quarantine`.
 
 Use `-IncludeEmpty -MinSizeMB 0` to include zero-byte files when AutoPilot runs its own scan. Use `-ExportReport -ReportFormat Csv` to export that scan as CSV. The result gives the scan report as `ScanReportPath` and the separate preflight CSV as `PlanPath`.
 
