@@ -262,3 +262,16 @@ function Test-DedupOccupiedPath {
     catch [IO.FileNotFoundException] { return $false }
     catch [IO.DirectoryNotFoundException] { return $false }
 }
+
+function Test-DedupStateEntry {
+    param([string]$Path, [string]$StateDirectory)
+
+    # Interrupted swaps can leave the sole original data under a sibling name.
+    if ($Path -match '\.dedup_bak_[0-9a-f]{32}$|\\(?:_DedupMaster_Quarantine|\$RECYCLE\.BIN)(?:\\|$)') { return $true }
+    if (!$StateDirectory) { return $false }
+    # StateDirectory may also contain user data. Reserve only the journal tree,
+    # operational files and their atomic write temporaries.
+    $prefix = $StateDirectory.TrimEnd('\') + '\'
+    return ($Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and
+        $Path.Substring($prefix.Length) -match '^(?:manifests|(?:config\.json|hash_cache\.json(?:\.lock)?|last_scan_v3\.json)(?:\.[0-9a-f]{32}\.tmp)?)(?:\\|$)')
+}

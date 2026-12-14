@@ -239,9 +239,16 @@ function Invoke-DedupConsoleMenu {
                     }
                     $preview = @(Restore-DedupQuarantine @restoreArgs)
                     Show-DedupConsoleResult -Result $preview
-                    if ($liveSession -and $preview.Count) {
-                        $operations = ([string](Read-Host 'Operation IDs to restore (comma-separated, blank restores all eligible items)')).Trim()
-                        if ($operations) { $restoreArgs.OperationId = @($operations -split '\s*,\s*' | ForEach-Object { [guid]$_ }) }
+                    $ready = @($preview | Where-Object Status -EQ 'Ready' | ForEach-Object { [guid]$_.OperationId })
+                    if ($liveSession -and $ready.Count) {
+                        $operations = ([string](Read-Host 'Operation IDs to restore (comma-separated, blank selects all Ready rows shown)')).Trim()
+                        $restoreArgs.OperationId = $ready
+                        if ($operations) {
+                            $restoreArgs.OperationId = @($operations -split '\s*,\s*' | ForEach-Object { [guid]$_ })
+                            foreach ($id in $restoreArgs.OperationId) {
+                                if ($id -notin $ready) { throw 'Choose only Ready operation IDs from this preview.' }
+                            }
+                        }
                         $token = Read-Host 'Type RESTORE to execute'
                         if ([string]::Equals($token, 'RESTORE', [StringComparison]::Ordinal)) { $scan = $null }
                         Show-DedupConsoleResult -Result (Restore-DedupQuarantine @restoreArgs -Live -ExecutionToken $token)

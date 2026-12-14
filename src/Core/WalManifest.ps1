@@ -9,10 +9,17 @@ function New-DedupWal {
     }
 }
 
+function Test-DedupWalPhase {
+    param($Phase)
+
+    # PowerShell string comparisons can ignore embedded characters.
+    return ($Phase -is [string] -and [array]::IndexOf([string[]]@('INTENT','COMMITTED','FAILED','ABORTED'), $Phase) -ge 0)
+}
+
 function Add-DedupWalRecord {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][Collections.IDictionary]$Record)
     $operation = [guid]::Empty
-    if ($Record['Phase'] -cnotin 'INTENT','COMMITTED','FAILED','ABORTED' -or
+    if (!(Test-DedupWalPhase -Phase $Record['Phase']) -or
         ![guid]::TryParse([string]$Record['OperationId'], [ref]$operation) -or $operation -eq [guid]::Empty -or
         $Record['Action'] -isnot [string] -or [string]::IsNullOrWhiteSpace($Record['Action'])) {
         throw 'Invalid WAL record.'
@@ -60,11 +67,11 @@ function Get-DedupWalPhase {
             if ($phases[$id] -cne 'INTENT') { throw "SAFETY_ABORT: Unexpected terminal WAL record for $id." }
             # Outcomes may add results, but cannot change the approved operation.
             foreach ($name in 'Action','SourcePath','TargetPath','QuarantinePath','BackupPath','SurvivorPath',
-                'SizeBytes','SHA256','MD5','TreeSha256','InodeKey','DriveId') {
+                'SizeBytes','SHA256','MD5','TreeSha256','InodeKey','DriveId','OriginalOperationId','OriginalManifest','OriginalPath') {
                 $expected = $intents[$id].PSObject.Properties[$name]
                 $observed = $record.PSObject.Properties[$name]
                 if (($null -eq $expected) -ne ($null -eq $observed) -or
-                    ($expected -and ![string]::Equals([string]$expected.Value, [string]$observed.Value, [StringComparison]::Ordinal))) {
+                    ($expected -and ![object]::Equals($expected.Value, $observed.Value))) {
                     throw "SAFETY_ABORT: WAL $name conflicts with intent for $id."
                 }
             }
@@ -85,19 +92,27 @@ function Read-DedupWal {
         # A crash can tear the last write. Only newline-terminated records authorize recovery.
         if ($stream.Length -eq 0) { return }
         $end = $stream.Length
+        $buffer = [byte[]]::new(65536)
         $null = $stream.Seek(-1, [IO.SeekOrigin]::End)
         if ($stream.ReadByte() -ne 10) {
-            do {
-                $end--
-                if ($end -eq 0) { break }
-                $null = $stream.Seek($end - 1, [IO.SeekOrigin]::Begin)
-            } until ($stream.ReadByte() -eq 10)
+            # Search in blocks so a large partial record needs no per-byte seeks
+            # and never reaches the UTF-8 decoder.
+            while ($end -gt 0) {
+                $count = [int][Math]::Min($buffer.Length, $end)
+                $end -= $count
+                $stream.Position = $end
+                $stream.ReadExactly($buffer, 0, $count)
+                $newline = [array]::LastIndexOf($buffer, [byte]10, ($count - 1), $count)
+                if ($newline -ge 0) {
+                    $end += $newline + 1
+                    break
+                }
+            }
             Write-Verbose "Ignoring torn WAL tail in $Path"
         }
         $stream.Position = 0
         $lineStream = [IO.MemoryStream]::new()
         try {
-            $buffer = [byte[]]::new(65536)
             while ($stream.Position -lt $end) {
                 $count = [int][Math]::Min($buffer.Length, $end - $stream.Position)
                 $stream.ReadExactly($buffer, 0, $count)
@@ -116,8 +131,9 @@ function Read-DedupWal {
                     Assert-DedupJsonKey -Json $line -Kind WAL
                     $record = ConvertFrom-Json -InputObject $line -AsHashtable -Depth 30 -NoEnumerate
                     $operation = [guid]::Empty
-                    if ($record -isnot [Collections.IDictionary] -or $record['SchemaVersion'] -ne 1 -or
-                        $record['Phase'] -cnotin 'INTENT','COMMITTED','FAILED','ABORTED' -or
+                    if ($record -isnot [Collections.IDictionary] -or $record['SchemaVersion'] -isnot [long] -or
+                        $record['SchemaVersion'] -ne 1 -or !(Test-DedupWalPhase -Phase $record['Phase']) -or
+                        $record['OperationId'] -isnot [string] -or
                         ![guid]::TryParse([string]$record['OperationId'], [ref]$operation) -or $operation -eq [guid]::Empty -or
                         $record['Action'] -isnot [string] -or [string]::IsNullOrWhiteSpace($record['Action'])) {
                         throw "Invalid WAL record in $Path"

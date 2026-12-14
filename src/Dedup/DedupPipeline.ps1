@@ -174,6 +174,9 @@ function Invoke-DedupScan {
 
     $CancellationToken.ThrowIfCancellationRequested()
     $writeState = Confirm-DedupExecution -Live:$Live -ExecutionToken $ExecutionToken -RequiredToken EXECUTE
+    if ($PSBoundParameters.ContainsKey('DriveRemote') -and [string]::IsNullOrWhiteSpace($DriveRemote)) {
+        throw 'SAFETY_ABORT: DriveRemote cannot be empty. Omit it for a local scan.'
+    }
     $config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions
     if (-not $PSBoundParameters.ContainsKey('MinSizeMB')) { $MinSizeMB = $config.MinSizeMB }
     if (-not $PSBoundParameters.ContainsKey('KeepPolicy')) { $KeepPolicy = $config.KeepPolicy }
@@ -187,7 +190,7 @@ function Invoke-DedupScan {
     $StateDirectory = Get-DedupStateDirectory -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     Assert-DedupStateScope -StateDirectory $StateDirectory -CloudRoots $cloudRoots
     $ProtectedPaths = @(Resolve-DedupProtectedPath -ProtectedPaths $ProtectedPaths -CloudRoots $cloudRoots)
-    $defaultLocalScan = -not $PSBoundParameters.ContainsKey('LocalPaths') -and -not $DriveRemote
+    $defaultLocalScan = !$PSBoundParameters.ContainsKey('LocalPaths') -and !$PSBoundParameters.ContainsKey('DriveRemote')
     $drives = @()
     if ($defaultLocalScan -or $LocalPaths) {
         $drives = @((Get-DedupStorageTopology -CloudRoots $cloudRoots).Drives)

@@ -66,6 +66,12 @@ function Invoke-DedupAutoPilot {
         [ValidateSet('Json','Csv')][string]$ReportFormat
     )
 
+    if ($PSBoundParameters.ContainsKey('Scan') -and !$Scan) {
+        throw 'SAFETY_ABORT: Scan cannot be empty. Omit it to start a new scan.'
+    }
+    if ($Scan -and ($PSBoundParameters.ContainsKey('LocalPaths') -or $PSBoundParameters.ContainsKey('DriveRemote'))) {
+        throw 'SAFETY_ABORT: Choose an existing Scan or new scan roots. Roots cannot narrow an existing scan.'
+    }
     $config = Get-DedupConfig -StateDirectory $StateDirectory -CustomCloudExclusions $CustomCloudExclusions
     if (-not $PSBoundParameters.ContainsKey('KeepPolicy')) {
         $KeepPolicy = if ($Scan) { $Scan.KeepPolicy } else { $config.KeepPolicy }

@@ -149,3 +149,51 @@ Describe 'Write-ahead recovery journal integrity' {
         [IO.File]::ReadAllText($fixture.Staged) | Should -BeExactly 'proof'
     }
 }
+
+Describe 'Journal boundaries and type checks' {
+    It 'keeps a multi-block complete record and ignores an invalid multi-block tail' {
+        InModuleScope DedupMasterPro -Parameters @{ Sandbox = $TestDrive } {
+            $wal = New-DedupWal -StateDirectory $Sandbox
+            $record = @{
+                Phase = 'INTENT'; OperationId = [guid]::NewGuid().ToString()
+                Action = 'QuarantineLocal'; Detail = 'x' * 70000
+            }
+            Add-DedupWalRecord -Path $wal.Path -Record $record
+            $tail = [byte[]]::new(150000)
+            $tail[0] = 255
+            $stream = [IO.File]::Open($wal.Path, 'Append')
+            try { $stream.Write($tail) } finally { $stream.Dispose() }
+            $entries = @(Read-DedupWal -Path $wal.Path)
+            $entries.Count | Should -Be 1
+            $entries[0].Detail.Length | Should -Be 70000
+            [IO.File]::WriteAllBytes($wal.Path, $tail)
+            @(Read-DedupWal -Path $wal.Path).Count | Should -Be 0
+        }
+    }
+
+    It 'rejects coerced schema versions, phase lookalikes and changed evidence types' {
+        InModuleScope DedupMasterPro -Parameters @{ Sandbox = $TestDrive } {
+            $path = Join-Path $Sandbox 'invalid-header.jsonl'
+            $record = @{
+                SchemaVersion = 1; Phase = 'INTENT'; OperationId = [guid]::NewGuid().ToString()
+                Action = 'QuarantineLocal'; SizeBytes = 1
+            }
+            foreach ($value in $true, '1', @(1)) {
+                $record.SchemaVersion = $value
+                [IO.File]::WriteAllText($path, (ConvertTo-Json $record -Compress) + [char]10)
+                { Read-DedupWal -Path $path } | Should -Throw '*Invalid WAL record*'
+            }
+            $record.SchemaVersion = 1
+            $record.Phase = 'INT' + [char]173 + 'ENT'
+            [IO.File]::WriteAllText($path, (ConvertTo-Json $record -Compress) + [char]10)
+            { Read-DedupWal -Path $path } | Should -Throw '*Invalid WAL record*'
+            { Add-DedupWalRecord -Path $path -Record $record } | Should -Throw '*Invalid WAL record*'
+            $record.Phase = 'INTENT'
+            $intent = [pscustomobject]$record
+            $outcome = $intent.PSObject.Copy()
+            $outcome.Phase = 'COMMITTED'
+            $outcome.SizeBytes = '1'
+            { Get-DedupWalPhase -Records @($intent, $outcome) } | Should -Throw '*SizeBytes conflicts*'
+        }
+    }
+}
