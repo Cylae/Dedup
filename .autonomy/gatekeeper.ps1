@@ -108,6 +108,22 @@ function Expand-GateTree {
     Write-Output "Isolated Git tree $($report.tree)"
 }
 
+function Get-GateFailureLocation {
+    param([string]$Log, [string]$Repository)
+
+    # Keep raw exception text, inventory and absolute paths in the private logs.
+    # Emit only stack locations belonging to PowerShell files in this checkout.
+    $prefix = [regex]::Escape([IO.Path]::TrimEndingDirectorySeparator($Repository))
+    $pattern = '(?im)^[ \t]*at [^\r\n]*?' + $prefix +
+        '[\\/](?<file>(?:tests|src)(?:[\\/][a-z0-9_.-]+)*[\\/][a-z0-9_.-]+\.ps1):(?<line>[0-9]{1,6})[ \t]*\r?$'
+    $locations = foreach ($hit in [regex]::Matches($Log, $pattern)) {
+        $relative = $hit.Groups['file'].Value.Replace('\', '/')
+        if ($relative -match '(^|/)\.\.?/' -or ![IO.File]::Exists((Join-Path $Repository $relative))) { continue }
+        'Pester location {0}:{1}' -f $relative, $hit.Groups['line'].Value
+    }
+    $locations | Select-Object -Unique -First 30
+}
+
 function Invoke-GateProcess {
     param([string]$Stage, [int]$TimeoutSeconds)
     $start = [Diagnostics.ProcessStartInfo]::new()
@@ -157,6 +173,9 @@ function Invoke-GateProcess {
             $report.pester = [ordered]@{passed=[int]$Matches[1];failed=[int]$Matches[2];skipped=[int]$Matches[3]}
         }
         if ($context.exitCode -or $errors.Trim()) {
+            if ($Stage -eq 'pester') {
+                Get-GateFailureLocation -Log $output -Repository $context.repo
+            }
             throw "$Stage exited with $($context.exitCode). Inspect the private log directory $($context.log)."
         }
         if ($Stage -eq 'build') {

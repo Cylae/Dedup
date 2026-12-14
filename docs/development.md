@@ -74,7 +74,7 @@ Run these commands from the repository root on NTFS with the module versions lis
 
 Commit your changes before the clean-room run. The gate rejects an unclean checkout and checks for drift again before reporting success. Read `.autonomy/last_report.json` for step results and timings. Detailed logs under `.autonomy/logs/` may contain local paths. Keep them private. A failed gate can update checkpoint files, so inspect `git status` before retrying.
 
-[Windows verification](../.github/workflows/windows-verification.yml) runs the clean-room check on pushes, pull requests and manual dispatches. On failure it can upload a summary of counters for seven days.
+[Windows verification](../.github/workflows/windows-verification.yml) runs the clean-room check on pushes, pull requests and manual dispatches. On failure it can upload a summary of counters for seven days. Search the verification step for `Pester location` to find source and test line numbers. The gate filters stack frames to repository files and keeps the original exception text in its private logs.
 
 ### Add a module file to the portable build
 

@@ -42,3 +42,27 @@ Describe 'Published walkthrough' {
         $broken | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Gate diagnostics' {
+    It 'prints unique repository locations without raw failure data or absolute paths' {
+        $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+        $path = Join-Path $root '.autonomy/gatekeeper.ps1'
+        $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$null)
+        $function = $ast.EndBlock.Statements | Where-Object {
+            $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq 'Get-GateFailureLocation'
+        }
+        $log = @(
+            'Unexpected personal file name'
+            "   at PrivateValue, $root\tests\Documentation.Tests.ps1:17"
+            "   at PrivateValue, $root\tests\Documentation.Tests.ps1:17"
+            "   at <ScriptBlock>, $root\src\Actions\Recovery.ps1:45"
+            "   at PrivateValue, $root\tests\..\DedupMaster.ps1:10"
+            "   at PrivateValue, $root\tests\Nonexistent.ps1:4"
+            "   at PrivateValue, $root\tests\Documentation.Tests.ps1:10 PrivateValue"
+        ) -join [Environment]::NewLine
+        $result = @(& $function.Body.GetScriptBlock() -Repository $root -Log $log)
+        $result.Count | Should -Be 2
+        $result[0] | Should -BeExactly 'Pester location tests/Documentation.Tests.ps1:17'
+        $result[1] | Should -BeExactly 'Pester location src/Actions/Recovery.ps1:45'
+    }
+}
