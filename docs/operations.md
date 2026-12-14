@@ -44,6 +44,8 @@ Drive inventory requests object metadata and supported checksums through rclone.
 
 ## Restore a session
 
+Start with the manifest named in the batch result or error. If you used a custom `-StateDirectory`, supply it to every recovery command. Use the same local volume that holds the staged files.
+
 ```powershell
 Import-Module .\DedupMasterPro.psd1
 $sessions = @(Restore-DedupQuarantine -List)
@@ -52,12 +54,10 @@ $sessions | Format-Table Name,LastWriteTimeUtc,FullName
 # Copy the FullName of the session you want to recover
 $manifest = Read-Host 'Manifest path'
 $preview = @(Restore-DedupQuarantine -ManifestPath $manifest)
-$preview | Format-Table Status,OperationId,SourcePath,QuarantinePath,Reason
-
-Restore-DedupQuarantine -ManifestPath $manifest -Live -ExecutionToken RESTORE
+$preview | Format-Table Status,OperationId,SourcePath,QuarantinePath,Reason -Wrap
 ```
 
-For selective recovery, add `-OperationId` with one or more GUIDs from the preview. The launcher accepts `-Mode Restore -ManifestPath $manifest` with the same live arguments. Supply the original `-StateDirectory` if you used a nondefault location.
+### Choose the next step
 
 | Preview status | Meaning |
 |---|---|
@@ -66,9 +66,25 @@ For selective recovery, add `-OperationId` with one or more GUIDs from the previ
 | `Unavailable` | The staging file is absent. Check whether it was already restored, recycled, or moved manually. |
 | `Rejected` | A path, checksum, directory identity, or journal record failed verification. Read the `Reason` field. |
 
-The restore engine reads committed and interrupted intents and records its own actions in a new manifest. It uses a no-overwrite rename. Keep the original manifests and staged data together until recovery is complete.
+### Restore only the reviewed files
 
-Use `-RestorePath` with a single `-OperationId` to recover a quarantined local file or an interrupted hardlink backup while preserving the occupant at the original path. Choose a vacant path on the same volume outside the quarantine tree. The preview reports the original path in `SourcePath` and the alternate location in `DestinationPath`.
+Copy one or more IDs from the `Ready` rows. The example asks for one. The final command moves the verified file back to its original location.
+
+```powershell
+$id = [guid](Read-Host 'OperationId from a Ready row')
+if ($id -notin @($preview | Where-Object Status -EQ Ready | ForEach-Object { [guid]$_.OperationId })) {
+    throw 'Select a Ready row from the preview.'
+}
+Restore-DedupQuarantine -ManifestPath $manifest -OperationId $id -Live -ExecutionToken RESTORE
+```
+
+**Omitting `-OperationId` considers the whole manifest.** An explicitly empty list, a zero GUID, duplicates or IDs missing from the preview stop the command before any restore. In menu option **6**, leaving the selection blank includes only the rows shown as `Ready`. A file marked `Collision` stays out of that selection even if its path later becomes vacant.
+
+Each selected item is verified again. Check every returned status. Recovery uses a no-overwrite rename and records its own actions in a new manifest. Keep the original manifests and staged data together until recovery is complete.
+
+### Keep both versions after a collision
+
+Use `-RestorePath` with a single `-OperationId` to recover a quarantined local file or an interrupted hardlink backup while preserving the occupant at the original path. Choose a vacant path on the same volume outside quarantine. Configuration files, caches, snapshots, the manifest tree and reserved backup names cannot serve as destinations. The preview reports the original path in `SourcePath` and the alternate location in `DestinationPath`.
 
 ```powershell
 $operation = ($preview | Where-Object Status -EQ Collision | Select-Object -First 1).OperationId

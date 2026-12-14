@@ -21,7 +21,19 @@ Get-Help Invoke-DedupAutoPilot -Full
 | `DriveFS` | `Invoke-DriveFsCacheTool` | Inspect account caches or move them to quarantine | `PURGE` |
 | `Configure` | `Invoke-DedupMaster -Mode Configure` | Preview or save settings | `EXECUTE` |
 
-Headless live operations require `-Live -ExecutionToken <TOKEN>`. The menu starts in dry-run mode unless you launch it with `-Live`. Select `l` and type `LIVE` to enable it for that session. Each subsequent batch still requires its own token. AutoPilot writes a preflight CSV during its regular dry run. Add `-WhatIf` to preview the plan in memory. In the menu, `-WhatIf` disables live actions and displays previews in the console.
+Headless live operations require `-Live -ExecutionToken <TOKEN>`. The menu starts in dry-run mode unless you launch it with `-Live`. Select `l` and type `LIVE` to enable it for that session. Each subsequent batch still requires its own token. In the menu, `-WhatIf` disables live actions and displays previews in the console.
+
+### What gets written?
+
+| Invocation | Plan CSV | Scan report | Operational state |
+| --- | --- | --- | --- |
+| AutoPilot preview without output options | No | No | No |
+| AutoPilot preview with `-OutputDir` | Yes | No | No |
+| AutoPilot preview with `-ExportReport` | Yes | Yes, when scanning new roots | No |
+| AutoPilot with `-WhatIf` | No | No | No |
+| Authorized AutoPilot run | Yes | Only if requested for a new scan | Journal for attempted changes, snapshot after a successful batch with results |
+
+Set `-OutputDir` to a local folder if your Desktop is cloud-backed. Reports can include full paths and object IDs. Review them before sharing.
 
 ## Scan local and Drive files
 
@@ -34,7 +46,7 @@ $scan.Statistics
 $scan.Groups | Select-Object Id,Kind,SizeBytes,RecoverableBytes
 ```
 
-Supply a named direct Google Drive backend for `-DriveRemote`. A Drive-only scan can omit `-LocalPaths`. A scan with neither scope option uses eligible fixed local volumes. To limit a scan to explicit roots, pass them as an array from an existing PowerShell session.
+Supply a named direct Google Drive backend for `-DriveRemote`. A Drive-only scan can omit `-LocalPaths`. A scan with neither scope option uses eligible fixed local volumes. To limit a scan to explicit roots, pass them as an array from an existing PowerShell session. A supplied blank remote stops the scan. When building a parameter dictionary, omit unused keys.
 
 | Option | Effect |
 |---|---|
@@ -53,6 +65,19 @@ Dry-run scans can read existing hashes. An authorized live scan saves the hash c
 The scan returns the generated file path in `ReportPath`. CSV includes each entry's group, source, path, byte size, last modification time, link count, survivor flag, and protection flag. A CSV for an empty scan contains the column headers. A path that starts like a spreadsheet formula is prefixed with an apostrophe in CSV. JSON keeps the exact paths.
 
 ## AutoPilot
+
+For repeatable **previews** from the same inventory, pass an in-memory scan to the module. An empty `-Scan` value stops the command. To change the roots, run a new scan. You cannot combine `-Scan` with `-LocalPaths` or `-DriveRemote`.
+
+```powershell
+Import-Module .\DedupMasterPro.psd1
+$scan = Invoke-DedupScan -LocalPaths 'D:\Media'
+foreach ($strategy in 'HardlinkOnly','QuarantineOnly') {
+    $result = Invoke-DedupAutoPilot -Scan $scan -AutoStrategy $strategy -WhatIf
+    [pscustomobject]@{ Strategy = $strategy; Actions = $result.Plan.Count }
+}
+```
+
+For a fresh CLI plan and CSV, specify a report directory.
 
 ```powershell
 $reports = Join-Path $env:LOCALAPPDATA 'DedupMaster-Reports'

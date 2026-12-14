@@ -52,14 +52,15 @@ Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Scope CurrentUser
 .\scripts\Test-Repository.ps1
 ```
 
-The build inlines the C# and module sources in the launcher and parses the result before writing it. Build outputs live under the ignored `dist\` directory. Two builds from the same source produce the same bytes. To validate a bundle by itself, run:
+The build identifies the launcher import and module export in the PowerShell syntax trees. It inlines the C# and module sources, parses the resulting script and flushes a temporary file next to the destination before replacing the output. A locked destination leaves the preceding build intact. Two builds from the same source produce the same bytes. Outputs live under the ignored `dist\` directory.
 
 ```powershell
 .\dist\DedupMasterPro.ps1 -Mode Configure
+.\examples\Preview-Duplicates.ps1 -Portable
 Get-FileHash .\dist\DedupMasterPro.ps1 -Algorithm SHA256
 ```
 
-The verification runner checks PowerShell syntax, source encoding, and PSScriptAnalyzer findings. It then starts Pester 5 in a fresh PowerShell process to isolate installed Pester versions. Use `-StaticOnly` for source checks or `-PesterOnly` for functional tests.
+The verification runner checks PowerShell syntax, source encoding, and PSScriptAnalyzer findings. It then starts Pester 5 in a fresh PowerShell process to isolate installed Pester versions. Use `-StaticOnly` for source checks or `-PesterOnly` for functional tests. The documentation suite runs the README example in two fresh processes and checks repository links and section anchors.
 
 ### Verify a release on Windows
 
