@@ -27,4 +27,40 @@ Describe 'Portable launcher build' {
         { & $builder -OutputPath $output } | Should -Throw '*exactly one module import*'
         [IO.File]::ReadAllText($output) | Should -BeExactly '# Previous build'
     }
+
+    It 'requires executable loader commands even when the expected text survives in comments' {
+        $launcher = "$root/DedupMaster.ps1"
+        $original = [IO.File]::ReadAllText($launcher)
+        [IO.File]::WriteAllText($launcher, $original.Replace('Import-Module ', '# Import-Module '))
+        { & $builder } | Should -Throw '*exactly one module import*'
+        [IO.File]::WriteAllText($launcher, $original)
+        $module = "$root/DedupMasterPro.psm1"
+        [IO.File]::WriteAllText($module, [IO.File]::ReadAllText($module).Replace('Export-ModuleMember', 'Write-Output'))
+        { & $builder } | Should -Throw '*one module export*'
+        "$root/dist" | Should -Not -Exist
+    }
+
+    It 'replaces a prior output without writing through its hardlinks' {
+        $output = "$root/portable.ps1"
+        $archive = "$root/preserved.ps1"
+        [IO.File]::WriteAllText($archive, '# Old version')
+        $null = New-Item -ItemType HardLink -Path $output -Target $archive
+        $bundle = & $builder -OutputPath $output
+        $bundle.Length | Should -BeGreaterThan 1000
+        [IO.File]::ReadAllText($archive) | Should -BeExactly '# Old version'
+        $first = (Get-FileHash -LiteralPath $output).Hash
+        $null = & $builder -OutputPath $output
+        (Get-FileHash -LiteralPath $output).Hash | Should -BeExactly $first
+    }
+
+    It 'keeps a locked output intact and removes temporary build files after a failed publish' {
+        $directory = [IO.Directory]::CreateDirectory("$root/dist").FullName
+        $output = Join-Path $directory 'portable.ps1'
+        [IO.File]::WriteAllText($output, '# Locked version')
+        $lock = [IO.File]::Open($output, 'Open', 'Read', 'Read')
+        try { { & $builder -OutputPath $output } | Should -Throw }
+        finally { $lock.Dispose() }
+        [IO.File]::ReadAllText($output) | Should -BeExactly '# Locked version'
+        @(Get-ChildItem -LiteralPath $directory -Force).Count | Should -Be 1
+    }
 }
