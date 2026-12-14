@@ -34,8 +34,8 @@ By default, the audit and AutoPilot write their reports to your Desktop. Set `-O
 ## Build and verify
 
 ```powershell
-Install-PSResource -Name Pester -Version '[5.0.0,6.0.0)' -Scope CurrentUser
-Install-PSResource -Name PSScriptAnalyzer -Scope CurrentUser
+Install-PSResource -Name Pester -Version 5.9.2 -Scope CurrentUser
+Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Scope CurrentUser
 .\scripts\Build-SingleFile.ps1
 .\scripts\Test-Repository.ps1
 ```

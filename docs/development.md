@@ -43,8 +43,8 @@ The journal uses UTF-8 without a BOM and one record per line. Schema version 1 r
 From a PowerShell 7.4 or newer session on Windows:
 
 ```powershell
-Install-PSResource -Name Pester -Version '[5.0.0,6.0.0)' -Scope CurrentUser
-Install-PSResource -Name PSScriptAnalyzer -Scope CurrentUser
+Install-PSResource -Name Pester -Version 5.9.2 -Scope CurrentUser
+Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Scope CurrentUser
 
 .\scripts\Build-SingleFile.ps1
 .\scripts\Test-Repository.ps1
@@ -59,6 +59,22 @@ Get-FileHash .\dist\DedupMasterPro.ps1 -Algorithm SHA256
 
 The verification runner checks PowerShell syntax, source encoding, and PSScriptAnalyzer findings. It then starts Pester 5 in a fresh PowerShell process to isolate installed Pester versions. Use `-StaticOnly` for source checks or `-PesterOnly` for functional tests.
 
-[Windows verification](../.github/workflows/windows-verification.yml) runs those checks in separate PowerShell processes on push and pull request events targeting `main`. It also builds the portable script twice, compares the SHA-256 digests, and runs a configuration preview from the runner's temporary directory. You can start the workflow manually from GitHub Actions.
+### Verify a release on Windows
+
+Run these commands from the repository root on NTFS with the module versions listed above. Choose the command that matches the change you want to check.
+
+| Command | Scope |
+| --- | --- |
+| `pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast` | Build twice, compare hashes, run static analysis and validate contracts against the working tree. |
+| `pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -Fast -Staged` | Run the same checks against the Git index before committing. |
+| `pwsh -NoProfile -File .autonomy/gatekeeper.ps1 -CleanRoom` | Export a clean HEAD into a temporary directory, run the fast checks, exercise the portable script on NTFS and run all Pester tests. |
+
+Commit your changes before the clean-room run. The gate rejects an unclean checkout and checks for drift again before reporting success. Read `.autonomy/last_report.json` for step results and timings. Detailed logs under `.autonomy/logs/` may contain local paths. Keep them private. A failed gate can update checkpoint files, so inspect `git status` before retrying.
+
+[Windows verification](../.github/workflows/windows-verification.yml) runs the clean-room check on pushes, pull requests and manual dispatches. On failure it can upload a summary of counters for seven days.
+
+### Add a module file to the portable build
+
+Put the script under `src/` and insert its relative path in the literal `$sourceFiles` array in `DedupMasterPro.psm1`. Use forward slashes and place dependencies before their callers. The builder reads the array from the PowerShell syntax tree without executing the module. New folders need no separate registration. Keep the launcher import and native loader in sync with the builder. Run `Invoke-Pester ./tests/Build.Tests.ps1` after changing either.
 
 The tests use isolated NTFS fixtures for hardlink graphs, the link ceiling, locking, long paths, drift, recovery, collision protection, and migration checks. They use an executable rclone fixture for streamed inventory, command failures, and remote drift. The migration suite exercises real Robocopy and injects corruption at the copy boundary. Coverage of physical cross-volume behavior, live Drive accounts, elevated hardware telemetry, and graceful shutdown of a running DriveFS client depends on the host and available services.
