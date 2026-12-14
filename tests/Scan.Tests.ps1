@@ -436,6 +436,26 @@ Describe 'Google Drive zero-download transport' {
         (Join-Path $script:driveFixture 'state') | Should -Not -Exist
     }
 
+    It 'compares Drive plans from one listing and keeps HTML-like paths inert in the offline explorer' {
+        $script:driveWeak.Path = 'copy</script><script>window.untrusted=true</script>.txt'
+        Write-TestDriveInventory -Items @($script:driveStrong, $script:driveWeak) -Path (Join-Path $script:driveFixture 'inventory.json')
+        $state = Join-Path $script:driveFixture 'state'
+        $preview = Invoke-DedupAutoPilot -AutoStrategy Compare -DriveRemote 'cloudfixture:' -MinSizeMB 0 `
+            -StateDirectory $state -ExportReport -ReportFormat Html -OutputDir $script:driveFixture
+        $html = [IO.File]::ReadAllText($preview.ScanReportPath)
+        $html | Should -Not -Match '<script>window.untrusted'
+        $html | Should -Match 'Content-Security-Policy'
+        $html | Should -Not -Match 'innerHTML'
+        $json = [regex]::Match($html, '(?s)id="inventory">(.*?)</script>').Groups[1].Value
+        $model = ConvertFrom-Json $json
+        $model.groups[0].copies.path | Should -Contain ('cloudfixture:' + $script:driveWeak.Path)
+        $model.groups[0].drive | Should -BeExactly '4'
+        ($preview.Comparison | Where-Object Strategy -EQ TrashOnly).DriveTrashBytes | Should -Be 4
+        ($preview.Comparison | Where-Object Strategy -EQ SmartTrash).DriveTrash | Should -Be 1
+        @(Get-Content -LiteralPath (Join-Path $script:driveFixture 'calls.tsv')).Count | Should -Be 2
+        $state | Should -Not -Exist
+    }
+
     It 'forwards the CSV format through AutoPilot and guards spreadsheet-like Drive paths' {
         [IO.File]::WriteAllText((Join-Path $script:driveFixture 'remotes.json'),
             '[{"name":"@cloudfixture","type":"drive","source":"file"}]')

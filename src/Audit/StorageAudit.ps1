@@ -329,7 +329,7 @@ function ConvertTo-DedupAuditText {
     param([object]$Report)
 
     $text = [System.Text.StringBuilder]::new()
-    [void]$text.AppendLine('DedupMaster Pro 3.0 - Windows Storage Audit')
+    [void]$text.AppendLine('DedupMaster Pro 3.1 - Windows Storage Audit')
     $system = $Report.System
     Write-DedupAuditTextSection -Text $text -Heading 'System context' -InputObject @(
         $system | Select-Object TimestampUtc, TimestampLocal, IsAdmin, RamBytes, RamGiB, PowerShellVersion

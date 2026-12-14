@@ -160,6 +160,17 @@ try {
         Assert-LabCondition ($preview.DryRun -and !$preview.PlanPath -and $preview.Plan.Count -eq 2 -and
             $preview.Plan[0].TargetPath -eq $accent -and $preview.Plan[1].TargetPath -eq $last) "Unexpected plan order for $culture."
     }
+    $compare = $scope + @{
+        AutoMode = $true; AutoStrategy = 'Compare'; ReportFormat = 'Html'
+        ExportReport = $true; OutputDir = Join-Path $root 'reports'
+    }
+    $review = Receive-LabResult (Invoke-LabChild 'compare' $compare)
+    Assert-LabCondition ($review.DryRun -and !$review.WalPath -and $review.Comparison.Count -eq 5 -and
+        $review.Comparison[0].HardlinkBytes -eq 2 * $buffer.Length -and
+        [IO.File]::Exists($review.ComparisonPath)) 'Invalid portable strategy comparison.'
+    $html = [IO.File]::ReadAllText($review.ScanReportPath, $utf8)
+    Assert-LabCondition ($html.Contains('Duplicate explorer') -and $html.Contains($digest) -and
+        !$html.Contains('REPORT_NONCE')) 'Incomplete standalone HTML report.'
     Assert-LabCondition (((Get-FileHash -LiteralPath $cache,$snapshot).Hash -join ',') -ceq $before) 'Preview modified persistent state.'
     foreach ($path in $keeper,$peer,$last,$accent,$near) {
         $expected = if ($path -eq $near) { $nearDigest } else { $digest }

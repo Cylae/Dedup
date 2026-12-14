@@ -1,6 +1,6 @@
 @{
     RootModule = 'DedupMasterPro.psm1'
-    ModuleVersion = '3.0.0'
+    ModuleVersion = '3.1.0'
     GUID = '45e58204-7d59-42be-9c2a-aad872af48ad'
     Author = 'DedupMaster Pro'
     Description = 'Windows storage forensics and verified local and Google Drive deduplication.'

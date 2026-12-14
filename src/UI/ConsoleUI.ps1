@@ -2,7 +2,7 @@ function Show-DedupConsoleDashboard {
     param([string[]]$CloudRoots, [bool]$Live)
 
     $mode = if ($Live) { 'LIVE' } else { 'DRY RUN' }
-    Write-Information "DedupMaster Pro 3.0  [$mode]" -InformationAction Continue
+    Write-Information "DedupMaster Pro 3.1  [$mode]" -InformationAction Continue
     try {
         $topology = Get-DedupStorageTopology -CloudRoots $CloudRoots
         foreach ($volume in $topology.Drives | Sort-Object DriveLetter) {
@@ -68,7 +68,7 @@ function Invoke-DedupConsoleMenu {
         [string[]]$CustomCloudExclusions,
         [switch]$IncludeEmpty,
         [ValidateRange(1, 86400)][int]$DriveTimeoutSeconds = 3600,
-        [ValidateSet('Json','Csv')][string]$ReportFormat = 'Json',
+        [ValidateSet('Json','Csv','Html')][string]$ReportFormat = 'Json',
         [switch]$ExportReport
     )
 
@@ -120,6 +120,7 @@ function Invoke-DedupConsoleMenu {
                     $cacheToken = if ($liveSession) { Read-Host 'Type EXECUTE to save the scan and hash caches (blank previews)' }
                     $persistScan = [string]::Equals($cacheToken, 'EXECUTE', [StringComparison]::Ordinal)
                     $scan = Invoke-DedupScan @scanOptions @scope -Live:$persistScan -ExecutionToken $cacheToken
+                    if ($scan.ReportPath) { Write-Information "Scan report $($scan.ReportPath)" -InformationAction Continue }
                     Show-DedupConsoleResult -Result $scan.Statistics
                     $reviewArgs = @{
                         Scan = $scan
@@ -135,10 +136,11 @@ function Invoke-DedupConsoleMenu {
                     if (-not $scan) {
                         $scope = Read-DedupScope -LocalPaths $LocalPaths -DriveRemote $DriveRemote
                         $scan = Invoke-DedupScan @scanOptions @scope
+                        if ($scan.ReportPath) { Write-Information "Scan report $($scan.ReportPath)" -InformationAction Continue }
                         Show-DedupConsoleResult -Result $scan.Statistics
                     }
-                    $strategies = 'HardlinkOnly', 'SmartQuarantine', 'SmartTrash', 'QuarantineOnly', 'TrashOnly', 'AuditOnly'
-                    Write-Information '1 HardlinkOnly | 2 SmartQuarantine | 3 SmartTrash | 4 QuarantineOnly | 5 TrashOnly | 6 AuditOnly' -InformationAction Continue
+                    $strategies = 'HardlinkOnly', 'SmartQuarantine', 'SmartTrash', 'QuarantineOnly', 'TrashOnly', 'AuditOnly', 'Compare'
+                    Write-Information '1 HardlinkOnly | 2 SmartQuarantine | 3 SmartTrash | 4 QuarantineOnly | 5 TrashOnly | 6 AuditOnly | 7 Compare' -InformationAction Continue
                     $strategy = $strategies[(Get-DedupReviewIndex -Text (Read-Host 'Choose the Auto-Pilot strategy') -Count $strategies.Count)]
                     $allowPeers = $false
                     if ($strategy -in 'SmartQuarantine', 'QuarantineOnly') {
@@ -149,7 +151,7 @@ function Invoke-DedupConsoleMenu {
                         Scan = $scan
                         AutoStrategy = $strategy
                         ExcludedExtensions = $Config.ExcludedExtensions
-                        ExportReport = [bool]($liveSession -or $ExportReport)
+                        ExportReport = [bool](($liveSession -and $strategy -ne 'Compare') -or $ExportReport)
                         OutputDir = $OutputDir
                         StateDirectory = $StateDirectory
                         KeepPolicy = $Config.KeepPolicy
@@ -159,6 +161,17 @@ function Invoke-DedupConsoleMenu {
                         AllowPeerRemoval = $allowPeers
                     }
                     $preview = Invoke-DedupAutoPilot @autoArgs
+                    if ($strategy -eq 'Compare') {
+                        $table = $preview.Comparison | Format-Table Strategy, Actions,
+                            @{ Name = 'Hardlinks'; Expression = { Format-DedupIecSize $_.HardlinkBytes } },
+                            @{ Name = 'Local removal'; Expression = { Format-DedupIecSize $_.LocalRemovalBytes } },
+                            @{ Name = 'Drive Trash'; Expression = { Format-DedupIecSize $_.DriveTrashBytes } } |
+                            Out-String -Width 140
+                        Write-Information $table -InformationAction Continue
+                        Write-Information 'Logical estimates only. Quarantine and Trash retain data. Multi-link removal is disabled.' -InformationAction Continue
+                        if ($preview.ComparisonPath) { Write-Information "Comparison $($preview.ComparisonPath)" -InformationAction Continue }
+                        continue
+                    }
                     if ($preview.PlanPath) {
                         Write-Information "Preflight plan $($preview.PlanPath) contains $($preview.Plan.Count) operations." -InformationAction Continue
                     } else {

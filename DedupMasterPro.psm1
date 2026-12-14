@@ -13,6 +13,7 @@ if ($null -eq ('DedupMaster.Native.DedupNativeV3' -as [type])) {
 $sourceFiles = @(
     'Core/JsonReader.ps1', 'Core/PathSafety.ps1', 'Core/Logging.ps1', 'Core/Config.ps1',
     'Core/WalManifest.ps1', 'Core/Mutation.ps1', 'Core/HashCache.ps1', 'Core/StorageTopology.ps1',
+    'Core/ReportWriter.ps1', 'Dedup/HtmlReport.ps1',
     'Dedup/SurvivorPolicy.ps1', 'Cloud/DriveMetadata.ps1', 'Cloud/RcloneClient.ps1', 'Cloud/DriveInventory.ps1',
     'Dedup/LocalInventory.ps1', 'Dedup/HashEngine.ps1', 'Dedup/DedupPipeline.ps1',
     'Actions/ActionPlan.ps1', 'Actions/BatchValidation.ps1', 'Actions/LiveVerifier.ps1',

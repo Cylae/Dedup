@@ -12,7 +12,7 @@ function Invoke-DedupMaster {
     param(
         [ValidateSet('Menu','Scan','Audit','Auto','Restore','Migrate','DriveFS','Configure')][string]$Mode = 'Menu',
         [switch]$AutoMode,
-        [ValidateSet('HardlinkOnly','SmartQuarantine','SmartTrash','QuarantineOnly','TrashOnly','AuditOnly')][string]$AutoStrategy,
+        [ValidateSet('HardlinkOnly','SmartQuarantine','SmartTrash','QuarantineOnly','TrashOnly','AuditOnly','Compare')][string]$AutoStrategy,
         [switch]$Live,
         [string]$ExecutionToken,
         [ValidateRange(0.0, 8796093022207.0)][double]$MinSizeMB,
@@ -35,7 +35,7 @@ function Invoke-DedupMaster {
         [string]$CacheRoot,
         [ValidateNotNullOrEmpty()][string]$RestorePath,
         [ValidateRange(1, 86400)][int]$DriveTimeoutSeconds,
-        [ValidateSet('Json','Csv')][string]$ReportFormat
+        [ValidateSet('Json','Csv','Html')][string]$ReportFormat
     )
 
     $previousInputEncoding = [Console]::InputEncoding

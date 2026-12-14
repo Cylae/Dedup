@@ -168,7 +168,7 @@ $manifestPath = Join-Path $root 'DedupMasterPro.psd1'
 $manifest = Import-PowerShellDataFile -LiteralPath $manifestPath
 $keys = 'RootModule ModuleVersion GUID Author Description PowerShellVersion CompatiblePSEditions FunctionsToExport CmdletsToExport VariablesToExport AliasesToExport PrivateData'
 Assert-Contract (!(Compare-Object ($keys.Split(' ')) @($manifest.Keys) -CaseSensitive)) 'reviewed manifest keys and dependency surface'
-Assert-Contract ($manifest.RootModule -ceq 'DedupMasterPro.psm1' -and $manifest.ModuleVersion -ceq '3.0.0' -and
+Assert-Contract ($manifest.RootModule -ceq 'DedupMasterPro.psm1' -and $manifest.ModuleVersion -ceq '3.1.0' -and
     $manifest.GUID -eq '45e58204-7d59-42be-9c2a-aad872af48ad' -and $manifest.PowerShellVersion -eq '7.4' -and
     ($manifest.CompatiblePSEditions -join ',') -ceq 'Core') 'module identity and runtime'
 Assert-Contract (!$manifest.CmdletsToExport.Count -and !$manifest.VariablesToExport.Count -and !$manifest.AliasesToExport.Count -and
@@ -178,10 +178,10 @@ Assert-Contract (!(Compare-Object @($surface.Keys) @($module.ExportedCommands.Ke
 $cli = Get-Command -Name (Join-Path $root 'DedupMaster.ps1') -CommandType ExternalScript
 $sets = @{
     Mode = 'Menu Scan Audit Auto Restore Migrate DriveFS Configure'
-    AutoStrategy = 'HardlinkOnly SmartQuarantine SmartTrash QuarantineOnly TrashOnly AuditOnly'
+    AutoStrategy = 'HardlinkOnly SmartQuarantine SmartTrash QuarantineOnly TrashOnly AuditOnly Compare'
     KeepPolicy = 'Newest Oldest LocalFirst DriveFirst ShortestPath'
     LocalDeleteMode = 'Quarantine RecycleBin'
-    ReportFormat = 'Json Csv'
+    ReportFormat = 'Json Csv Html'
 }
 $aliases = @{ Source = 'SourcePath'; Destination = 'DestinationPath'; ManifestPath = 'Manifest'; OperationId = 'OperationIds' }
 $types = @{

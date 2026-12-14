@@ -15,7 +15,7 @@ Get-Help Invoke-DedupAutoPilot -Full
 | `Menu` | `Invoke-DedupMaster` | Interactive dashboard and reviewer | Varies by operation |
 | `Audit` | `Invoke-StorageAudit` | Export text and JSON storage reports | |
 | `Scan` | `Invoke-DedupScan` | Find duplicate groups and optionally export them | `EXECUTE` to save scan state |
-| `Auto` or `-AutoMode` | `Invoke-DedupAutoPilot` | Export a preflight plan and optionally apply it | `EXECUTE` |
+| `Auto` or `-AutoMode` | `Invoke-DedupAutoPilot` | Compare strategies or preview and apply one strategy | `EXECUTE` for execution. Compare rejects live mode. |
 | `Restore` | `Restore-DedupQuarantine` | List manifests, preview recovery, or restore entries | `RESTORE` |
 | `Migrate` | `Invoke-SafeFolderMigration` | Preview a folder move or copy, verify, and quarantine the source | `MIGRATE` |
 | `DriveFS` | `Invoke-DriveFsCacheTool` | Inspect account caches or move them to quarantine | `PURGE` |
@@ -30,6 +30,7 @@ Headless live operations require `-Live -ExecutionToken <TOKEN>`. The menu start
 | AutoPilot preview without output options | No | No | No |
 | AutoPilot preview with `-OutputDir` | Yes | No | No |
 | AutoPilot preview with `-ExportReport` | Yes | Yes, when scanning new roots | No |
+| Compare with `-OutputDir` or `-ExportReport` | Comparison CSV only | With `-ExportReport` on a new scan | No |
 | AutoPilot with `-WhatIf` | No | No | No |
 | Authorized AutoPilot run | Yes | Only if requested for a new scan | Journal for attempted changes, snapshot after a successful batch with results |
 
@@ -57,7 +58,7 @@ Supply a named direct Google Drive backend for `-DriveRemote`. A Drive-only scan
 | `-ExcludedExtensions` | Skip the final filename extension. Values are case-insensitive and accept an optional leading dot. |
 | `-CustomCloudExclusions` | Exclude additional local roots from storage traversal. |
 | `-ExportReport -OutputDir` | Save the scan result. The default directory is the Desktop. |
-| `-ReportFormat Json\|Csv` | Choose JSON (default) or a CSV with one row per duplicate entry. Use with `-ExportReport`. |
+| `-ReportFormat Json\|Csv\|Html` | Choose JSON (default), CSV with one row per duplicate entry, or the [offline explorer](explorer.md). Use with `-ExportReport`. |
 | `-StateDirectory` | Use a separate local directory for settings, caches, and manifests. |
 
 Dry-run scans can read existing hashes. An authorized live scan saves the hash cache and scan snapshot after the scan completes. Use `-DriveTimeoutSeconds` to limit the recursive Google Drive listing in Scan or AutoPilot. The default is 3,600 seconds. Direct calls to `Invoke-DedupScan` also accept a .NET `CancellationToken`.
@@ -71,10 +72,8 @@ For repeatable **previews** from the same inventory, pass an in-memory scan to t
 ```powershell
 Import-Module .\DedupMasterPro.psd1
 $scan = Invoke-DedupScan -LocalPaths 'D:\Media'
-foreach ($strategy in 'HardlinkOnly','QuarantineOnly') {
-    $result = Invoke-DedupAutoPilot -Scan $scan -AutoStrategy $strategy -WhatIf
-    [pscustomobject]@{ Strategy = $strategy; Actions = $result.Plan.Count }
-}
+$review = Invoke-DedupAutoPilot -Scan $scan -AutoStrategy Compare -WhatIf
+$review.Comparison | Format-Table -AutoSize
 ```
 
 For a fresh CLI plan and CSV, specify a report directory.
@@ -108,6 +107,7 @@ Use `-IncludeEmpty -MinSizeMB 0` to include zero-byte files when AutoPilot runs 
 | `QuarantineOnly` | Send eligible local targets to the configured reversible backend. |
 | `TrashOnly` | Send eligible Drive targets to Trash. |
 | `AuditOnly` | Produce a scan and an empty action plan. This is the default strategy. |
+| `Compare` | Return five independent previews in `Comparison`. A requested summary CSV goes to `ComparisonPath`. The action plan stays empty. |
 
 Use `-AllowPeerRemoval` only when you want to move every confirmed in-scope name for a selected hardlinked inode. A peer graph with excluded or undiscovered names blocks that operation. AutoPilot reports logical bytes and identifies actions eligible to release an inode. Quarantine and Trash retain data.
 

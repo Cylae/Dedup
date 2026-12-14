@@ -5,7 +5,7 @@
 
 Find identical files across local disks and Google Drive. Review which copy survives, inspect hardlink peers, and choose between same-volume quarantine, NTFS hardlinks and Drive Trash.
 
-[Try the demo](#three-files-one-decision) · [Scan your files](#scan-a-folder) · [Recover a file](docs/operations.md#restore-a-session) · [Build from source](#build-and-verify)
+[Try the demo](#three-files-one-decision) · [Explore duplicates](#compare-five-strategies-in-one-scan) · [Recover a file](docs/operations.md#restore-a-session) · [Build from source](#build-and-verify)
 
 ## Three files, one decision
 
@@ -35,6 +35,22 @@ flowchart LR
 | True | QuarantineLocal | copy.txt | original.txt | 16 |
 
 All three files have the same size. Only two match byte for byte. Protecting the original determines which of those two stays. **The preview moves nothing.** Even live quarantine keeps the bytes on the same volume so they can be restored.
+
+## Compare five strategies in one scan
+
+New in **3.1**. See how many copies each strategy would touch, then open a searchable report in your browser. This example reads your Downloads folder and writes two reports. It leaves the scanned files and saved scan state alone.
+
+```powershell
+$review = .\DedupMaster.ps1 -AutoMode -AutoStrategy Compare `
+    -LocalPaths (Join-Path $env:USERPROFILE 'Downloads') `
+    -ExportReport -ReportFormat Html `
+    -OutputDir (Join-Path $env:LOCALAPPDATA 'DedupMaster-Reports')
+$review.Comparison | Format-Table -AutoSize
+$review.ComparisonPath
+Invoke-Item -LiteralPath $review.ScanReportPath
+```
+
+In **Duplicate explorer**, open a group and choose **Add to shortlist**. Set **Show** to **Shortlist**, then select **Export matches as CSV** before closing the tab. [Learn how to read the estimates and review hardlinks](docs/explorer.md).
 
 ## Scan a folder
 
@@ -69,6 +85,7 @@ The default minimum is 1 MiB. Add `-MinSizeMB 0` for smaller files. Always pass 
 
 ## Documentation
 
+- [Duplicate explorer and strategy comparison](docs/explorer.md) walks through a read-only review from scan to shortlist.
 - [Commands and configuration](docs/commands.md) covers the menu, module API, CLI options, and runnable examples.
 - [Storage operations and recovery](docs/operations.md) covers audit outputs, hardlinks, migration, DriveFS caches, and restoration.
 - [Architecture decisions](docs/architecture.md) explains how a duplicate becomes an approved action, what can fail, and where to extend the code.

@@ -12,7 +12,7 @@ Read [Architecture decisions](architecture.md) for the approval flow, dependency
 | `src/Core` | Path policy, configuration, atomic serialization, cache persistence, WAL, topology, and CLI dispatch |
 | `src/Audit` | Storage and SMART reports and DriveFS cache control |
 | `src/Cloud` | Bounded rclone processes, Drive metadata streaming, and backend validation |
-| `src/Dedup` | Traversal, candidate selection, disk-aware hashing, checksum grouping, and survivor policy |
+| `src/Dedup` | Traversal, candidate selection, disk-aware hashing, checksum grouping, survivor policy and scan reports |
 | `src/Actions` | Preflight plans, dual-end verification, quarantine, restoration, Trash, and migration |
 | `src/UI` | Dashboard and peer-aware interactive reviewer |
 | `tests` and `scripts` | Pester suites, an executable rclone fixture, the build script, and the verification runner |
@@ -36,7 +36,8 @@ The module compiles the C# sources once per PowerShell process. File operations 
 | `last_scan_v3.json` | Snapshot from an authorized scan or action batch. Live batch changes are persisted after the preflight and operations. |
 | `manifests\manifest_<session>.jsonl` | Append-only operation journal under the state directory. |
 | `Dedup_AutoPlan_<strategy>_<timestamp>.csv` | Preflight rows with target and survivor paths, peer counts, and logical byte estimates. |
-| `Storage_Audit_<timestamp>.txt/.json` and `Dedup_Scan_<timestamp>.json` | Audit and scan exports under the chosen report directory. |
+| `Storage_Audit_<timestamp>.txt/.json` and `Dedup_Scan_<timestamp>.json/.csv/.html` | Audit and scan exports under the chosen report directory. |
+| `Dedup_Comparison_<timestamp>.csv` | One row per cleanup strategy. Each row aggregates the planner output for the same scan. |
 
 The journal uses UTF-8 without a BOM and one record per line. Schema version 1 records include a timestamp, operation UUID, action and phase, and the paths and evidence relevant to that operation. `INTENT` is flushed to disk before a change. `COMMITTED`, `FAILED`, or `ABORTED` records follow the attempt. A torn final line is ignored during recovery. Use the journal as the authoritative history for changes and recovery. Snapshots and reports are operational views.
 

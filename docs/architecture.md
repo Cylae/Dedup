@@ -15,6 +15,8 @@ flowchart TD
     Local[Local inventory and hashing] --> Scan[Duplicate groups]
     Drive[Drive metadata via rclone] --> Scan
     Scan --> Auto[AutoPilot planning]
+    Scan --> Explorer[Offline HTML report]
+    Auto -->|Compare| Summary[Five strategy summaries]
     Scan --> Review[Interactive selection]
     Auto --> Approval[Review and authorization]
     Review --> Approval
@@ -34,7 +36,8 @@ flowchart TD
 | Local traversal, exclusions and hardlink peer discovery | `Dedup/LocalInventory.ps1` | Scan, BatchValidation |
 | Drive response parsing, transport and inventory | `Cloud/DriveMetadata.ps1`, `RcloneClient.ps1`, `DriveInventory.ps1` | Scan and the executable rclone fixture |
 | Digest grouping, disk queues and survivor ranking | `Dedup/DedupPipeline.ps1`, `HashEngine.ps1`, `SurvivorPolicy.ps1` | Scan |
-| Strategy selection and plan columns | `Actions/ActionPlan.ps1` and `AutoPilot.ps1` | Actions, AuditAndReview and contracts |
+| Strategy selection, comparison and plan columns | `Actions/ActionPlan.ps1` and `AutoPilot.ps1` | Actions, Explorer, AuditAndReview and contracts |
+| Offline report and atomic CSV and HTML writes | `Dedup/HtmlReport.ps1` and `Core/ReportWriter.ps1` | Explorer, Scan and the portable lab |
 | Batch conflicts, identity and capacity | `Actions/BatchValidation.ps1` | BatchValidation |
 | Live evidence, execution and accounting | `Actions/LiveVerifier.ps1`, `ActionBatch.ps1` and the individual engines | Actions, Core.Native, Scan |
 | Mutation lock, durable records and restore | `Core/Mutation.ps1`, `Core/WalManifest.ps1`, `Actions/Recovery.ps1` | Actions, Guardrails, Migration |
