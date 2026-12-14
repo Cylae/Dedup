@@ -156,25 +156,36 @@ Describe 'Native NTFS file operations' {
     }
 
     It 'can pin a directory without listing it and refuses to guess about inaccessible children' {
+        if (!('DedupMaster.Tests.DirectoryAccess' -as [type])) {
+            Add-Type -Path (Join-Path $PSScriptRoot 'fixtures/DirectoryAccess.cs')
+        }
         $parent = Join-Path $caseRoot 'traverse'
         $directory = Join-Path $parent 'empty'
         $null = [IO.Directory]::CreateDirectory($directory)
         $identity = $script:Native::GetDirectoryInodeKey($parent)
-        $initial = Get-Acl -LiteralPath $parent
-        $acl = Get-Acl -LiteralPath $parent
+        $folder = [IO.DirectoryInfo]::new($parent)
+        $acl = [IO.FileSystemAclExtensions]::GetAccessControl($folder)
+        $initial = $acl.GetSecurityDescriptorBinaryForm()
         $principal = [Security.Principal.WindowsIdentity]::GetCurrent().User
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
             $principal, [Security.AccessControl.FileSystemRights]::ListDirectory, 'Deny'))
         try {
-            Set-Acl -LiteralPath $parent -AclObject $acl
-            { [IO.Directory]::GetDirectories($parent) } | Should -Throw
-            $lease = $script:Native::OpenVerifiedDirectory($parent, $identity)
-            try {
-                { [IO.Directory]::Move($parent, "$parent-renamed") } | Should -Throw
-                { $script:Native::GetDirectoryInodeKey($directory) } | Should -Throw
-            }
-            finally { $lease.Dispose() }
-        } finally { Set-Acl -LiteralPath $parent -AclObject $initial }
+            [IO.FileSystemAclExtensions]::SetAccessControl($folder, $acl)
+            [DedupMaster.Tests.DirectoryAccess]::WithoutPrivileges({
+                $denied = { [IO.Directory]::GetDirectories($parent) } | Should -Throw -PassThru
+                $denied.Exception.GetBaseException() | Should -BeOfType ([UnauthorizedAccessException])
+                $lease = $script:Native::OpenVerifiedDirectory($parent, $identity)
+                try {
+                    { [IO.Directory]::Move($parent, "$parent-renamed") } | Should -Throw
+                    { $script:Native::GetDirectoryInodeKey($directory) } | Should -Throw
+                }
+                finally { $lease.Dispose() }
+            })
+        } finally {
+            $acl.SetSecurityDescriptorBinaryForm($initial, [Security.AccessControl.AccessControlSections]::Access)
+            [IO.FileSystemAclExtensions]::SetAccessControl($folder, $acl)
+        }
+        [IO.Directory]::GetDirectories($parent) | Should -Contain $directory
     }
 
     It 'refuses a duplicate held exclusively by another handle' {
