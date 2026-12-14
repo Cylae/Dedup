@@ -113,7 +113,7 @@ Describe 'NTFS inventory and content grouping' {
         $null = [IO.Directory]::CreateDirectory($folder)
         [IO.File]::WriteAllText((Join-Path $folder 'cloud-copy.bin'), 'same')
         [IO.File]::WriteAllText((Join-Path $script:scanData 'regular.bin'), 'same')
-        $shortPath = (& (Join-Path $env:SystemRoot 'System32/cmd.exe') /d /c ('for %I in ("{0}") do @echo %~sI' -f $folder)).Trim()
+        $shortPath = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($folder).ShortPath
         $scan = Invoke-DedupScan -LocalPaths $script:scanData -MinSizeMB 0 -StateDirectory $script:scanState `
             -CustomCloudExclusions $shortPath
         $scan.Statistics.LocalIndexed | Should -Be 1

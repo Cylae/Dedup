@@ -4,13 +4,14 @@ BeforeAll {
 
 Describe 'Authorization, path boundaries and exports' {
     It 'honors lowercase protection names and rejects duplicate or case-colliding configuration keys' {
-        $file = Join-Path $TestDrive 'config.json'
+        $state = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'duplicate-keys')).FullName
+        $file = Join-Path $state 'config.json'
         [IO.File]::WriteAllText($file, '{"protectedpaths":["C:/vault"]}')
-        (Invoke-DedupMaster -Mode Configure -StateDirectory $TestDrive).ProtectedPaths[0] | Should -BeExactly 'C:/vault'
+        (Invoke-DedupMaster -Mode Configure -StateDirectory $state).ProtectedPaths[0] | Should -BeExactly 'C:/vault'
         foreach ($second in 'ProtectedPaths','protectedpaths','Protected\u0050aths') {
             $raw = '{"ProtectedPaths":["C:/vault"],"' + $second + '":[]}'
             [IO.File]::WriteAllText($file, $raw)
-            { Invoke-DedupMaster -Mode Configure -StateDirectory $TestDrive -Live -ExecutionToken EXECUTE } |
+            { Invoke-DedupMaster -Mode Configure -StateDirectory $state -Live -ExecutionToken EXECUTE } |
                 Should -Throw '*Duplicate configuration key*'
             [IO.File]::ReadAllText($file) | Should -BeExactly $raw
         }
