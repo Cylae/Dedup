@@ -1,0 +1,124 @@
+"""Validate the batch as a whole, then hold verified endpoints across each operation."""
+
+import os
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import filesystem as fs
+from .journal import Journal, staged
+from .model import Action, Entry
+from .plan import matches
+from .scan import assert_current, hashes
+from .storage import Policy, mkdir
+
+
+def _check_names(path: Path, expected: set[Path]):
+    names = set(fs.peers(path)) if os.name == "nt" else expected
+    if (path not in expected or names != expected or path.stat().st_nlink != len(expected)
+            or any(fs.identity(name) != fs.identity(path) for name in expected)):
+        raise ValueError(f"Hardlink names changed: {path}")
+
+
+@contextmanager
+def _verified(entry: Entry, client, expected: set[Path], *, target: Path | None = None):
+    if entry.source == "drive":
+        client.verify(entry)
+        yield
+        return
+    path = fs.checked(target or entry.path)
+    with fs.lease(path, movable=target is not None) as stream:
+        assert_current(entry, path)
+        _check_names(path, expected)
+        if hashes(stream) != (entry.sha256, entry.md5):
+            raise ValueError(f"Content changed: {path}")
+        assert_current(entry, path)
+        yield
+
+
+def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool):
+    targets = {r.target.key for r in rows}
+    if len(targets) != len(rows) or targets.intersection(r.survivor.key for r in rows):
+        raise ValueError("Repeated target or a survivor is also a target.")
+    capacity = Counter()
+    for row in rows:
+        a, b = row.survivor, row.target
+        if not matches(a, b) or b.protected or not b.covered:
+            raise ValueError(f"Ineligible target or mismatched pair: {b.path}")
+        for e in (a, b):
+            if e.source == "local":
+                if (e.path not in e.peers or e.links != len(set(e.peers))
+                        or any(policy.blocked(Path(n), state) for n in e.peers)):
+                    raise ValueError(f"Blocked or incomplete peer set: {e.path}")
+                protected = any(policy.protected(n) for n in e.peers)
+            elif e.source == "drive":
+                protected = policy.protected(e.path, cloud=True)
+            else:
+                raise ValueError("Unexpected location.")
+            if protected and (e == b or row.action == "hardlink"):
+                raise ValueError(f"Protected file: {e.path}")
+        if row.action == "hardlink":
+            capacity[a.key] += 1
+            if (a.protected or not a.covered or a.source != "local" or b.source != "local"
+                    or a.links + capacity[a.key] > 1023 or not fs.linkable(Path(a.path), Path(b.path))):
+                raise ValueError("Cannot share data for this pair.")
+        elif row.action == "trash" and b.source == "drive":
+            continue
+        elif row.action != "quarantine" or b.source != "local" or (b.links > 1 and not allow_peers):
+            raise ValueError("Invalid operation or missing peer authorization.")
+
+
+def _swap(a: Entry, b: Entry, path: Path, backup: Path, names: set[Path]):
+    survivor = Path(a.path)
+    if not fs.linkable(survivor, path):
+        raise ValueError(f"Hardlink metadata changed: {path}")
+    fs.rename(path, backup)
+    try:
+        if not fs.linkable(survivor, backup):
+            raise ValueError("Backup metadata changed.")
+        os.link(survivor, path)
+        if fs.identity(path) != a.identity or fs.identity(backup) != b.identity:
+            raise ValueError("Unexpected file after linking.")
+        _check_names(survivor, names | {path})
+        fs.discard(backup)
+        names.add(path)
+    except BaseException:
+        # Never unlink an unexpected occupant. The journal points to the retained backup.
+        if not path.exists() and backup.exists():
+            fs.rename(backup, path)
+        raise
+
+
+def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peers: bool):
+    validate(rows, policy, state, allow_peers)
+    if not rows:
+        return {"completed": 0, "journal": None}
+    additions = defaultdict(set)
+    with Journal(state) as journal:
+        for row in rows:
+            a, b = row.survivor, row.target
+            names = set(map(Path, a.peers)) | additions[a.key]
+            with _verified(a, client, names):
+                if row.action == "trash":
+                    with journal.operation("trash", b.path, identity=b.identity, size=b.size,
+                                           digest=b.sha256 or b.md5, destination=a.path):
+                        client.trash(b)
+                    continue
+                remaining = set(map(Path, b.peers))
+                for path in sorted(remaining):
+                    with _verified(b, client, remaining, target=path):
+                        with journal.operation(row.action, path, identity=b.identity, size=b.size,
+                                               digest=b.sha256, destination=a.path) as op:
+                            backup = staged(path, op)
+                            if policy.protected(str(backup)) or policy.blocked_by_exclusion(backup, state):
+                                raise ValueError("Cannot stage in a protected or excluded directory.")
+                            mkdir(backup.parent)
+                            if row.action == "hardlink":
+                                _swap(a, b, path, backup, names)
+                                additions[a.key].add(path)
+                            else:
+                                fs.rename(path, backup)
+                                remaining.remove(path)
+                                remaining.add(backup)
+                                _check_names(backup, remaining)
+    return {"completed": len(rows), "journal": str(journal.path)}

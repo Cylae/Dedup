@@ -1,5 +1,11 @@
-/dist/
-/TestResults/
-/.autonomy/logs/
-/.autonomy/last_report.json
-/.autonomy/cache/
+.work/
+.dedup/
+.dedup-quarantine/
+dist/
+__pycache__/
+*.py[cod]
+.venv/
+.coverage*
+.ruff_cache/
+.pytest_cache/
+*.plan.json

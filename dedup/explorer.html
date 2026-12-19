@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-@@JS@@'; style-src 'sha256-@@CSS@@'; base-uri 'none'; form-action 'none'">
+<title>Duplicate explorer · Dedup</title>
+<style>
+* {box-sizing:border-box}
+:root {
+  --ink:#172e35; --muted:#4d636b; --rule:#d9e2e4; --teal:#006854;
+  --mint:#dbf5ea; --amber:#81460a; --cream:#fff3d9; --paper:#fff;
+  --cols:minmax(0,1fr) 7rem 4.5rem 7rem 8rem 1.25rem;
+  color:var(--ink); background:#f4f7f7; font:normal 1rem/1.5 "Segoe UI",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+body,h1,h2,p {margin:0}
+[hidden] {display:none!important}
+svg {width:1.2rem; height:1.2rem; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.wrap {width:min(94%,73rem); margin-inline:auto}
+.row,.brand,button,summary,.tools,.legend,.badges {display:flex; align-items:center; gap:.6rem}
+.row {justify-content:space-between; flex-wrap:wrap}
+.muted,small {color:var(--muted)}
+small,.small {font-size:.84rem}
+strong {font-weight:650}
+button,select,input {font:inherit; color:inherit; background:var(--paper); border:1px solid #bdcdd0; border-radius:.5rem; padding:.55rem .8rem; min-height:2.65rem; max-width:100%}
+select,input {min-width:0}
+button,summary,select {cursor:pointer}
+button {justify-content:center; font-weight:600}
+button:hover:enabled,select:hover {background:#f0f6f5; border-color:#85a19e}
+button:disabled {cursor:default; opacity:.6}
+:focus-visible {outline:3px solid #0278b7; outline-offset:2px}
+button[aria-pressed="true"] {color:var(--teal); background:var(--mint); border-color:var(--teal)}
+button[aria-pressed="true"] svg {fill:currentColor}
+header {background:var(--paper); border-bottom:1px solid var(--rule)}
+header .row {min-height:4.2rem; padding-block:.8rem}
+.brand {font-size:1.3rem; font-weight:700; letter-spacing:-.04em}
+.brand svg {width:2rem; height:2rem; color:var(--teal)}
+.export {background:var(--teal); color:white; border-color:var(--teal)}
+.export:hover:enabled {background:#044f40}
+.intro {margin:2rem 0 1.2rem}
+h1 {font-size:clamp(1.75rem,4vw,2.25rem); line-height:1.2; letter-spacing:-.04em}
+.panel {overflow:hidden; background:var(--paper); border-radius:.9rem; border:1px solid var(--rule); box-shadow:0 2px 4px #18383806}
+.stats {display:grid; grid-template-columns:1.2fr 1fr 1fr 1.65fr; color:#dbebec; background:#123a3d; font-size:.9rem}
+.stats>div {padding:1.4rem}
+.stats strong {display:block; color:white; font-size:1.8rem; letter-spacing:-.035em; line-height:1.35}
+#potential {color:#7bf4c7}
+.split {align-self:center}
+.split svg {width:100%; height:.55rem; background:#456467; border-radius:.3rem; margin:.5rem 0; display:block; stroke:none}
+.legend {justify-content:space-between; flex-wrap:wrap; font-size:.8rem; gap:.3rem}
+.legend span::before {content:""; display:inline-block; width:.55rem; height:.55rem; border-radius:50%; margin-right:.3rem; background:var(--color)}
+.local {--color:#7bf4c7} .mixed {--color:#ffd18d} .drive {--color:#93bcff}
+.split rect {fill:var(--color)}
+summary {list-style:none; padding:.85rem 1.35rem; font-weight:600; color:var(--teal)}
+summary::-webkit-details-marker {display:none}
+summary::before {content:""; width:.48rem; height:.48rem; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(-45deg); margin-right:.25rem}
+details[open]>summary::before {transform:rotate(45deg)}
+.table {overflow:auto; padding:0 1.35rem 1rem}
+table {width:100%; border-collapse:collapse; font-size:.92rem}
+th,td {padding:.6rem .8rem; border-bottom:1px solid var(--rule); white-space:nowrap; text-align:right}
+th:first-child,td:first-child {text-align:left; padding-left:0}
+th {font-weight:600; color:var(--muted)}
+.table p {margin-top:.75rem}
+#warnings {background:var(--cream); color:var(--amber); margin:1rem 0}
+#warnings summary {color:inherit}
+#warnings ul {max-height:14rem; overflow:auto; margin:0 1rem 1rem; padding-inline-start:1.5rem}
+.tools {display:grid; grid-template-columns:minmax(14rem,1fr) repeat(5,auto); margin:1.7rem 0 .75rem; font-size:.92rem}
+.search {position:relative}
+.search svg {position:absolute; top:50%; left:.8rem; transform:translateY(-50%); color:var(--muted)}
+input {width:100%; padding-left:2.5rem}
+input::placeholder {color:var(--muted)}
+#reset {color:var(--teal); border-color:transparent; background:none}
+.columns,.open {display:grid; grid-template-columns:var(--cols); align-items:center; gap:1rem; text-align:right}
+.columns {padding:.9rem 1.25rem .9rem 4rem; color:var(--muted); font-size:.84rem; font-weight:600}
+.columns span:first-child,.columns span:nth-child(2) {text-align:left}
+article {border-top:1px solid var(--rule)}
+article>.row {padding:0 1.25rem 0 .5rem; gap:.5rem; flex-wrap:nowrap}
+article>.row:hover,article:has(.open[aria-expanded="true"])>.row {background:#f2f9f7}
+.mark,.open {border:none; border-radius:.2rem; background:transparent; min-height:2.75rem}
+.mark {padding:.6rem; width:3rem; flex:none; color:var(--muted)}
+.open {flex:1; min-width:0; padding:1rem 0; font-weight:400; font-size:.93rem}
+.open:hover:enabled {background:none}
+.open:focus-visible {outline-offset:-2px}
+.name {min-width:0; text-align:left}
+.name strong,.name small {display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.name strong {font-size:1rem}
+.tag {justify-self:start; font-size:.8rem; font-weight:600; border-radius:.4rem; padding:.2rem .55rem; background:#e9eff1; color:#38515a}
+.tag.mixed {background:#eeeafb; color:#594095}
+.tag.drive {background:#e8f2ff; color:#1b5498}
+.tag.keep {color:var(--teal); background:var(--mint)}
+.tag.warn,.note {background:var(--cream); color:var(--amber)}
+.bytes {color:var(--teal)}
+.open[aria-expanded="true"] svg {transform:rotate(180deg)}
+.copies {padding:0 1.25rem 1.2rem 4rem; background:#f2f9f7}
+.item {background:var(--paper); border:1px solid var(--rule); border-radius:.55rem; padding:.85rem 1rem; margin-bottom:.55rem}
+.item p,.note {margin:.45rem 0; font-size:.92rem}
+.note {padding:.6rem .8rem; margin-top:0; border-radius:.4rem}
+.badges {flex-wrap:wrap; gap:.3rem}
+.item summary {font-size:.85rem; padding:.25rem 0}
+code,li,.item p {overflow-wrap:anywhere; white-space:pre-wrap; unicode-bidi:plaintext}
+code {display:block; font:normal .86rem/1.6 ui-monospace,Consolas,monospace}
+.item ul {margin:.5rem 0; padding-left:1.5rem; font-size:.9rem}
+.more {font-size:.9rem}
+#empty {text-align:center; padding:3rem 1rem; border-top:1px solid var(--rule)}
+#empty strong {font-size:1.2rem}
+nav {border-top:1px solid var(--rule); padding:.9rem 1.25rem}
+nav button {font-size:.88rem}
+footer {text-align:center; margin:1.5rem 0 2.5rem}
+.assist {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+@media (max-width:71rem) {
+  .tools {grid-template-columns:1fr 1.3fr 1fr auto auto}
+  .search {grid-column:1/-1}
+}
+@media (max-width:60rem) {
+  :root {--cols:minmax(0,1fr) 5rem 3.7rem 6rem 6rem 1.25rem}
+  .stats {grid-template-columns:1fr 1fr}
+  .stats>div {padding:1rem 1.2rem}
+  .columns,.open {gap:.6rem}
+}
+@media (max-width:46rem) {
+  header .row {min-height:3rem}
+  .export {font-size:.86rem; padding:.55rem}
+  .intro {margin-top:1.25rem}
+  .stats strong {font-size:1.35rem}
+  .stats>div {padding:.8rem}
+  .stats {font-size:.82rem}
+  .tools {gap:.4rem; grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tools button {padding-inline:.4rem}
+  #sort {grid-column:1/-1}
+  .columns {display:none}
+  .open {grid-template-columns:minmax(0,1fr) auto 1.1rem; gap:.35rem; text-align:left; font-size:.83rem}
+  .name {grid-area:1/1/2/3}
+  .open svg {grid-area:1/3}
+  .open .tag {grid-area:2/1}
+  .open .count {grid-area:2/2/3/4; text-align:right}
+  .open .size {grid-area:3/1}
+  .open .bytes {grid-area:3/2/4/4; text-align:right}
+  .open .assist {position:static; clip-path:none; width:auto; height:auto}
+  .copies {padding:0 .5rem .5rem}
+  article>.row {padding:0 .65rem 0 0; gap:.1rem}
+  .mark {align-self:flex-start; margin-top:.5rem}
+  .mark:focus-visible {outline-offset:-2px}
+  nav.row {justify-content:center; padding:.65rem}
+  #range {width:100%; text-align:center; order:-1}
+}
+</style>
+</head>
+<body>
+<svg class="assist" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="bookmark" viewBox="0 0 24 24"><path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4z"/></symbol>
+  <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<header>
+  <div class="wrap row">
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 32 32"><rect x="3" y="9" width="20" height="20" rx="6" fill="#bef1dd"/><rect x="9" y="3" width="20" height="20" rx="6" fill="#fff"/><path d="m14 13 3.5 3.5 6-7"/></svg>
+      Dedup
+    </div>
+    <button id="export" class="export" disabled>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+      Export matches as CSV
+    </button>
+  </div>
+</header>
+<main class="wrap">
+  <div class="intro row">
+    <h1>Duplicate explorer</h1>
+    <p class="muted" id="scope">Offline scan report</p>
+  </div>
+  <noscript>Enable JavaScript to explore these results offline.</noscript>
+  <details class="panel" id="warnings" hidden>
+    <summary id="warning-count"></summary>
+    <ul id="warning-list"></ul>
+  </details>
+  <section class="panel" aria-label="Matching groups">
+    <div class="stats">
+      <div>Potential savings<strong id="potential"></strong></div>
+      <div>Matching groups<strong id="total"></strong></div>
+      <div>Distinct copies<strong id="files"></strong></div>
+      <div class="split">Groups by location
+        <svg aria-hidden="true" viewBox="0 0 100 1" preserveAspectRatio="none">
+          <rect id="local-bar" class="local" height="1"/><rect id="mixed-bar" class="mixed" height="1"/><rect id="drive-bar" class="drive" height="1"/>
+        </svg>
+        <div class="legend"><span class="local" id="local"></span><span class="mixed" id="mixed"></span><span class="drive" id="drive"></span></div>
+      </div>
+    </div>
+    <details id="compare">
+      <summary>Compare strategies for the full scan</summary>
+      <div class="table" tabindex="0" role="region" aria-label="All strategies">
+        <table>
+          <thead><tr><th>Strategy</th><th>Actions</th><th>Hardlinks</th><th>Quarantined</th><th>Drive Trash</th><th>Logical size</th></tr></thead>
+          <tbody id="strategies"></tbody>
+        </table>
+        <p class="small muted">Each row is a separate preview. Quarantine and Trash retain the data. Hardlinks share future edits.</p>
+      </div>
+    </details>
+  </section>
+  <div class="tools" role="search" aria-label="Find duplicate groups">
+    <label class="search">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input id="search" aria-label="Search paths, IDs or hashes" placeholder="Search paths, IDs or hashes" type="search" autocomplete="off" spellcheck="false">
+    </label>
+    <select id="location" aria-label="Location">
+      <option value="">All locations</option><option value="local">Local only</option><option value="mixed">Mixed</option><option value="drive">Drive only</option>
+    </select>
+    <select id="show" aria-label="Show groups with">
+      <option value="">All groups</option><option value="protected">Protected copies</option><option value="peers">Hardlink peers</option>
+      <option value="incomplete">Incomplete coverage</option><option value="md5">MD5 fallback</option>
+    </select>
+    <select id="sort" aria-label="Sort groups">
+      <option value="potential">Most potential</option><option value="copies">Most copies</option>
+      <option value="size">Largest files</option><option value="path">Path A–Z</option>
+    </select>
+    <button id="shortlist" aria-pressed="false"><svg aria-hidden="true"><use href="#bookmark"/></svg>Shortlist <span id="saved">0</span></button>
+    <button id="reset">Reset filters</button>
+  </div>
+  <section aria-label="Duplicate groups" class="panel" id="results">
+    <div class="columns" aria-hidden="true"><span>Suggested survivor</span><span>Location</span><span>Copies</span><span>File size</span><span>Potential</span><span></span></div>
+    <div id="groups"></div>
+    <div id="empty" hidden><strong id="empty-title"></strong><p class="muted" id="empty-text"></p></div>
+    <nav aria-label="Pages" class="row">
+      <button id="prev">Previous</button>
+      <span id="range" role="status" class="small muted"></span>
+      <button id="next">Next</button>
+    </nav>
+  </section>
+  <footer class="muted small">Potential savings are logical estimates. This offline report cannot change files. Reloading clears the shortlist.</footer>
+</main>
+<script type="application/json" id="scan">@@DATA@@</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const scan = JSON.parse(byId("scan").textContent);
+byId("scan").remove();
+const pageSize = 25;
+const places = {local:"Local", mixed:"Mixed", drive:"Drive"};
+const count = new Intl.NumberFormat("en-US").format;
+const selected = new Set();
+const search = byId("search"), shortlist = byId("shortlist");
+const order = byId("sort"), locationFilter = byId("location"), show = byId("show");
+let matches = [], current = 0, query = "", timer;
+
+function size(bytes) {
+  const units = ["B","KiB","MiB","GiB","TiB","PiB","EiB"];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) {bytes /= 1024; i++}
+  return count(Math.round(bytes * 100) / 100) + " " + units[i];
+}
+
+// Make control characters and direction overrides visible in filenames.
+function visible(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,
+    char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = visible(text);
+  if (cls) el.className = cls;
+  return el;
+}
+
+function icon(id) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("aria-hidden","true");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "#" + id);
+  svg.append(use);
+  return svg;
+}
+
+function describeScan() {
+  const {stats, warnings, comparison} = scan;
+  byId("scope").textContent = count(stats.indexed) + " indexed · " + count(stats.skipped) + " skipped";
+  if (warnings.length) {
+    byId("warnings").hidden = false;
+    byId("warning-count").textContent = "Scan warnings (" + count(warnings.length) + ")";
+    const list = byId("warning-list");
+    const details = byId("warnings");
+    details.ontoggle = () => {
+      if (!list.childElementCount) {
+        for (const warning of warnings) list.append(node("li",warning));
+      }
+    };
+  }
+  byId("compare").hidden = !comparison?.length;
+  for (const plan of comparison || []) {
+    const row = node("tr");
+    row.append(node("td",plan.strategy));
+    for (const key of ["actions","hardlink","quarantine","trash"]) row.append(node("td",count(plan[key])));
+    row.append(node("td",size(plan.bytes)));
+    byId("strategies").append(row);
+  }
+}
+
+function summarize() {
+  const kinds = {local:0, mixed:0, drive:0};
+  let potential = 0, files = 0, offset = 0;
+  for (const group of matches) {
+    kinds[group.kind]++;
+    potential += group.potential;
+    files += group.entries.length;
+  }
+  byId("potential").textContent = size(potential);
+  byId("potential").title = count(potential) + " bytes";
+  byId("total").textContent = count(matches.length);
+  byId("files").textContent = count(files);
+  for (const [kind, value] of Object.entries(kinds)) {
+    byId(kind).textContent = places[kind] + " " + count(value);
+    const part = byId(kind + "-bar"), width = value * 100 / (matches.length || 1);
+    part.setAttribute("x", offset);
+    part.setAttribute("width", width);
+    offset += width;
+  }
+}
+
+function contains(text) {return text.toLowerCase().includes(query)}
+
+function hit(entry) {
+  return contains(entry.path) || contains(entry.identity) || contains(entry.sha256)
+    || contains(entry.md5) || entry.peers.some(contains);
+}
+
+const filters = {
+  protected: g => g.entries.some(e => e.protected),
+  peers: g => g.entries.some(e => e.links > 1),
+  incomplete: g => g.entries.some(e => !e.covered),
+  md5: g => g.evidence === "md5"
+};
+const sorts = {
+  potential: (a,b) => b.potential - a.potential,
+  size: (a,b) => b.entries[0].size - a.entries[0].size,
+  copies: (a,b) => b.entries.length - a.entries.length,
+  path: (a,b) => a.entries[0].path.localeCompare(b.entries[0].path, "en")
+};
+
+function filter() {
+  clearTimeout(timer);
+  query = search.value.trim().toLowerCase();
+  const savedOnly = shortlist.getAttribute("aria-pressed") === "true";
+  matches = scan.groups.filter(g =>
+    (!savedOnly || selected.has(g.id)) &&
+    (!locationFilter.value || g.kind === locationFilter.value) &&
+    (!show.value || filters[show.value](g)) &&
+    (!query || contains(g.id) || g.entries.some(hit))
+  ).sort(sorts[order.value]);
+  summarize();
+  page(0);
+}
+
+function entryCard(entry, first) {
+  const card = node("div",null,"item"), head = node("div",null,"row"), badges = node("div",null,"badges");
+  if (first) badges.append(node("span","Suggested survivor","tag keep"));
+  badges.append(node("span",places[entry.source],"tag " + entry.source));
+  if (entry.protected) badges.append(node("span","Protected","tag warn"));
+  if (!entry.covered) badges.append(node("span","Incomplete coverage","tag warn"));
+  if (query && hit(entry)) badges.append(node("span","Search match","tag"));
+  const when = new Date(Math.trunc(entry.mtime_ns / 1e6)).toISOString().replace("T"," ").slice(0,19);
+  head.append(badges, node("small","Modified " + when + " UTC"));
+  card.append(head, node("p",entry.path));
+  const details = node("details");
+  details.append(node("summary","File identity and checksums"));
+  details.append(node("code","ID " + entry.identity),node("code",count(entry.size) + " bytes"));
+  if (entry.sha256) details.append(node("code","SHA-256 " + entry.sha256));
+  if (entry.md5) details.append(node("code","MD5 " + entry.md5));
+  card.append(details);
+  if (entry.links > 1) {
+    const peers = node("details"), names = node("ul");
+    peers.append(node("summary",count(entry.peers.length) + " of " + count(entry.links) + " hardlink paths known"));
+    for (const path of entry.peers) names.append(node("li",path));
+    peers.append(names);
+    card.append(peers);
+  }
+  return card;
+}
+
+function expand(group) {
+  const body = node("div",null,"copies");
+  if (group.evidence === "md5") {
+    body.append(node("p","MD5 fallback. A Drive copy lacks a shared SHA-256 checksum. Check the contents before acting.","note"));
+  }
+  let entries = group.entries;
+  if (query) {
+    const hits = [], others = [];
+    for (let i = 1; i < entries.length; i++) (hit(entries[i]) ? hits : others).push(entries[i]);
+    entries = [entries[0], ...hits, ...others];
+  }
+  const more = node("button","Show more copies","more");
+  let shown = 0;
+  function chunk() {
+    const moveFocus = shown > 0;
+    let firstNew;
+    const end = Math.min(entries.length, shown + pageSize);
+    while (shown < end) {
+      const card = entryCard(entries[shown],shown === 0);
+      firstNew ??= card;
+      body.append(card);
+      shown++;
+    }
+    if (shown < entries.length) body.append(more);
+    else more.remove();
+    if (moveFocus) {
+      firstNew.tabIndex = -1;
+      firstNew.focus();
+    }
+  }
+  more.onclick = chunk;
+  chunk();
+  return body;
+}
+
+function groupRow(group) {
+  const article = node("article"), row = node("div",null,"row");
+  const mark = node("button",null,"mark"), button = node("button",null,"open");
+  const keeper = group.entries[0];
+  const name = node("span",null,"name");
+  const file = keeper.path.split(/[\\/]/).pop();
+  name.append(node("strong",file),node("small",keeper.path));
+  name.title = visible(keeper.path);
+  const copies = node("span",count(group.entries.length),"count");
+  copies.append(node("span"," copies","assist"));
+  const single = node("span",size(keeper.size),"size");
+  single.append(node("span"," each","assist"));
+  const potential = node("strong",size(group.potential),"bytes");
+  potential.append(node("span"," potential","assist"));
+  button.append(name,node("span",places[group.kind],"tag " + group.kind),copies,single,potential,icon("chevron"));
+  button.setAttribute("aria-expanded","false");
+  button.onclick = () => {
+    const open = button.getAttribute("aria-expanded") === "true";
+    button.setAttribute("aria-expanded",String(!open));
+    if (open) article.lastChild.remove();
+    else article.append(expand(group));
+  };
+  mark.append(icon("bookmark"));
+  mark.setAttribute("aria-label","Shortlist group for " + visible(keeper.path));
+  function paint() {
+    const saved = selected.has(group.id);
+    mark.setAttribute("aria-pressed",String(saved));
+    mark.title = saved ? "Remove from shortlist" : "Add to shortlist";
+  }
+  mark.onclick = () => {
+    if (!selected.delete(group.id)) selected.add(group.id);
+    byId("saved").textContent = count(selected.size);
+    paint();
+    if (shortlist.getAttribute("aria-pressed") === "true") {
+      matches = matches.filter(g => selected.has(g.id));
+      summarize();
+      page(matches.length <= current && current ? current - pageSize : current);
+      shortlist.focus();
+    }
+  };
+  paint();
+  row.append(mark,button);
+  article.append(row);
+  return article;
+}
+
+function page(offset) {
+  current = offset;
+  const total = matches.length, end = Math.min(total,current + pageSize);
+  byId("groups").replaceChildren(...matches.slice(current,end).map(groupRow));
+  byId("range").textContent = total ? count(current+1) + "–" + count(end) + " of " + count(total) + " groups" : "0 groups";
+  byId("prev").disabled = !current;
+  byId("next").disabled = end >= total;
+  byId("export").disabled = !total;
+  byId("empty").hidden = !!total;
+  if (!total) {
+    byId("empty-title").textContent = scan.groups.length ? "No matching groups" : "No duplicate groups found";
+    byId("empty-text").textContent = scan.groups.length ? "Try a broader search or reset the filters." : "Check the scan scope and any warnings before drawing conclusions.";
+  }
+}
+
+function csvCell(value) {
+  let text = String(value);
+  if (/^\s*[=+\-@\t\r\n]/.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"','""') + '"';
+}
+
+function* csv(groups) {
+  yield "Group,Source,Path,Bytes,ModifiedUTC,Survivor,Protected,Links,Covered,PeerPathsJSON,Identity,SHA256,MD5,Evidence\r\n";
+  for (const group of groups) {
+    for (const [i,e] of group.entries.entries()) {
+      const utc = new Date(Math.trunc(e.mtime_ns / 1e6)).toISOString();
+      yield [group.id,e.source,e.path,e.size,utc,i===0,e.protected,e.links,e.covered,JSON.stringify(e.peers),
+        e.identity,e.sha256,e.md5,group.evidence].map(csvCell).join(",") + "\r\n";
+    }
+  }
+}
+
+byId("export").onclick = () => {
+  const blob = new Blob(["\ufeff", ...csv(matches)], {type:"text/csv;charset=utf-8"});
+  const link = node("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "Dedup_Matches.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),30000);
+};
+for (const input of [show,locationFilter,order]) input.onchange = filter;
+search.oninput = () => {
+  clearTimeout(timer);
+  byId("export").disabled = true;
+  timer = setTimeout(filter,120);
+};
+shortlist.onclick = () => {
+  shortlist.setAttribute("aria-pressed",String(shortlist.getAttribute("aria-pressed") !== "true"));
+  filter();
+};
+byId("reset").onclick = () => {
+  search.value = show.value = locationFilter.value = "";
+  order.value = "potential";
+  shortlist.setAttribute("aria-pressed","false");
+  filter();
+};
+for (const [id,delta] of [["prev",-pageSize],["next",pageSize]]) {
+  byId(id).onclick = () => {
+    page(current+delta);
+    byId("results").scrollIntoView();
+    byId("groups").querySelector("button").focus({preventScroll:true});
+  };
+}
+describeScan();
+filter();
+</script>
+</body>
+</html>

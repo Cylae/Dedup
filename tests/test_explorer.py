@@ -1,0 +1,158 @@
+"""Exercise packaged HTML, untrusted text and the actual embedded JavaScript."""
+
+import base64
+import csv
+import hashlib
+import io
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from dataclasses import asdict
+
+from dedup.explorer import render
+from dedup.model import Entry
+
+
+def report():
+    entry = asdict(Entry("a", 1024, 0, "inode", sha256="c" * 64))
+    pair = [entry, dict(entry, path="b", identity="second")]
+    groups = [dict(id=f"group-{i}", entries=pair, potential=i,
+                   evidence="sha256", kind="local") for i in range(27)]
+    groups.append(dict(
+        id="album", kind="mixed", evidence="md5", potential=0,
+        entries=[
+            dict(entry, links=2, peers=["a", "other/alias"], protected=True, covered=False),
+            dict(entry, path='  =IF("x",1,0)', identity="@remote", source="drive",
+                 sha256="", md5="f" * 32),
+        ],
+    ))
+    return dict(groups=groups, warnings=["Unable to open file"], stats=dict(indexed=56, skipped=1),
+                comparison=[dict(strategy="quarantine", actions=27, bytes=123, quarantine=27,
+                                 hardlink=0, trash=0)])
+
+
+class ExplorerTests(unittest.TestCase):
+    def test_data_is_inert_and_round_trips(self):
+        data = report()
+        payload = "</sCrIpT><script>throw 1</script><!--\u2028\u202eÉλ@@DATA@@"
+        data["warnings"] = [payload]
+        data["groups"][0]["entries"][0]["path"] = payload
+        page = render(data)
+        self.assertEqual(page.lower().count("</script>"), 2)
+        embedded = page.split('id="scan">')[1].split("</script>")[0]
+        self.assertNotIn("<", embedded)
+        self.assertEqual(json.loads(embedded), json.loads(json.dumps(data)))
+        self.assertNotIn("innerHTML", page)
+
+    def test_only_the_embedded_script_and_stylesheet_are_allowed(self):
+        page = render(report())
+        self.assertIn("default-src 'none'", page)
+        self.assertNotIn("unsafe-inline", page)
+        for tag in ("style", "script"):
+            code = page.split(f"<{tag}>")[1].split(f"</{tag}>")[0]
+            digest = base64.b64encode(hashlib.sha256(code.encode()).digest()).decode()
+            self.assertIn(f"{tag}-src 'sha256-{digest}'", page)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is optional for testing the offline script")
+    def test_browser_script_on_an_in_memory_dom(self):
+        page = render(report())
+        ids = re.findall(r' id="([^"]+)"', page)
+        self.assertEqual(len(ids), len(set(ids)))
+        script = page.split("<script>")[1].split("</script>")[0]
+        payload = page.split('id="scan">')[1].split("</script>")[0]
+        # Keep this fixture small. Use real script functions, event handlers and CSV output.
+        fixture = """
+        const assert = require("node:assert/strict");
+        class Element {
+          children = []; attrs = {}; value = "";
+          setAttribute(k,v) { this.attrs[k] = String(v) }
+          getAttribute(k) { return this.attrs[k] }
+          append(...kids) {
+            for (const kid of kids) { kid.remove(); this.children.push(kid); kid.parent = this }
+          }
+          replaceChildren(...kids) { this.children = []; this.append(...kids) }
+          get lastChild() { return this.children.at(-1) }
+          remove() {
+            if (this.parent) this.parent.children = this.parent.children.filter(k => k !== this);
+          }
+          scrollIntoView() {} querySelector() {return this} focus() {}
+        }
+        const elements = Object.fromEntries(ids.map(id => [id,new Element()]));
+        const document = {getElementById:id => elements[id], createElement:() => new Element(),
+                          createElementNS:() => new Element()};
+        elements.scan.textContent = json;
+        elements.sort.value = "potential";
+        """
+        checks = r"""
+        const rows = elements.groups;
+        assert.equal(matches.length,28);
+        assert.equal(matches[0].id,"group-26");
+        assert.equal(rows.children.length,25);
+        assert.equal(elements.files.textContent,"56");
+        assert.equal([...csv(matches)].length,57);
+        elements.next.onclick();
+        assert.equal(rows.children.length,3);
+        assert.equal(elements.next.disabled,true);
+        elements.prev.onclick();
+        for (const value of ["protected","peers","incomplete","md5"]) {
+          show.value = value;
+          show.onchange();
+          assert.equal(matches.length,1);
+        }
+        for (const value of ["ALIAS","@remote","ffFff","album"]) {
+          search.value = value;
+          filter();
+          assert.equal(matches[0].id,"album");
+        }
+        const group = rows.lastChild;
+        const [mark,open] = group.lastChild.children;
+        open.onclick();
+        assert.equal(group.lastChild.children.length,3);
+        open.onclick();
+        assert.equal(group.children.length,1);
+        mark.onclick();
+        elements.reset.onclick();
+        assert.equal(matches.length,28);
+        shortlist.onclick();
+        assert.equal(matches.length,1);
+        assert.equal(elements.total.textContent,"1");
+        process.stdout.write([...csv(matches)].join(""));
+        rows.lastChild.lastChild.children[0].onclick();
+        assert.equal(elements.export.disabled,true);
+        assert.equal(elements.empty.hidden,false);
+        elements.reset.onclick();
+        locationFilter.value = "drive";
+        locationFilter.onchange();
+        assert.equal(matches.length,0);
+        const many = Array.from({length:61}, (_,i) => ({...scan.groups[0].entries[0],path:"file-"+i}));
+        scan.groups.push({...scan.groups[0],id:"many",entries:many});
+        elements.reset.onclick();
+        order.value = "copies";
+        order.onchange();
+        assert.equal(matches[0].id,"many");
+        search.value = "file-60";
+        filter();
+        const details = expand(matches[0]);
+        assert.equal(details.children.length,26);
+        assert.equal(details.children[0].children[1].textContent,"file-0");
+        assert.equal(details.children[1].children[1].textContent,"file-60");
+        details.lastChild.onclick();
+        details.lastChild.onclick();
+        assert.equal(details.children.length,61);
+        scan.groups = [];
+        filter();
+        assert.equal(elements["empty-title"].textContent,"No duplicate groups found");
+        """
+        source = f"const ids = {json.dumps(ids)}, json = {json.dumps(payload)};\n"
+        result = subprocess.run([shutil.which("node"), "-"],
+                                input=(source + fixture + script + checks).encode(),
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        rows = list(csv.DictReader(io.StringIO(result.stdout.decode())))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([r["Survivor"] for r in rows], ["true", "false"])
+        self.assertEqual(json.loads(rows[0]["PeerPathsJSON"]), ["a", "other/alias"])
+        self.assertEqual(rows[1]["Path"], "'  =IF(\"x\",1,0)")
+        self.assertEqual(rows[1]["Identity"], "'@remote")

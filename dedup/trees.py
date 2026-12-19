@@ -1,0 +1,149 @@
+"""Content-verified directory migration and reversible DriveFS cache staging."""
+
+import hashlib
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import filesystem as fs
+from .journal import Journal, staged
+from .storage import VAULT, Policy, encode, mkdir, overlap, remote, reserved
+
+
+@dataclass(frozen=True)
+class Tree:
+    identity: str
+    digest: str
+    files: int
+    size: int
+
+
+def _guard(path: Path, state: Path, policy: Policy, *, cache=False):
+    if (not path.name or overlap(path, state) or (not cache and reserved(path))
+            or any(p.casefold() in {VAULT, "_dedupmaster_quarantine"} for p in path.parts)
+            or any(overlap(path, Path(p)) for p in (*policy.exclude, *policy.protect) if not remote(p))):
+        raise ValueError(f"Protected, excluded or reserved directory: {path}")
+
+
+def _walk(root: Path):
+    todo = [root]
+    while todo:
+        directory = todo.pop()
+        if not fs.plain_directory(fs.checked(directory)):
+            raise ValueError(f"Cannot safely copy directory metadata: {directory}")
+        with os.scandir(directory) as children:
+            for child in sorted(children, key=lambda c: c.name):
+                path = fs.checked(child.path)
+                if (path.name.casefold() in {VAULT, "_dedupmaster_quarantine", "$recycle.bin", ".dedup"}
+                        or ".dedup_bak_" in path.name.casefold()):
+                    raise ValueError(f"Recovery data inside source tree: {path}")
+                if path.is_dir():
+                    todo.append(path)
+                elif path.stat().st_nlink != 1 or not fs.plain(path):
+                    raise ValueError(f"Expected a single-link file without extra streams: {path}")
+                yield path
+
+
+def measure(root: Path, *, copy_to: Path | None = None) -> Tree:
+    """Fingerprint every name, type and file body, including zero-length files and empty folders."""
+    key = fs.identity(root)
+    digest = hashlib.sha256()
+    files = size = 0
+    for path in _walk(root):
+        relative = path.relative_to(root)
+        current = copy_to / relative if copy_to else None
+        if path.is_dir():
+            if current:
+                fs.checked(current, missing=True).mkdir()
+            record = [relative.as_posix(), "dir"]
+        else:
+            with fs.lease(path) as source:
+                info = os.fstat(source.fileno())
+                if info.st_nlink != 1:
+                    raise ValueError(f"Link count changed: {path}")
+                if current:
+                    with fs.checked(current, missing=True).open("xb") as target:
+                        shutil.copyfileobj(source, target, length=1024 * 1024)
+                        target.flush()
+                        os.fsync(target.fileno())
+                        if os.path.samestat(info, os.fstat(target.fileno())):
+                            raise ValueError("Source and copy share an identity.")
+                    shutil.copystat(path, current, follow_symlinks=False)
+                    source.seek(0)
+                sha = hashlib.file_digest(source, "sha256").hexdigest()
+                record = [relative.as_posix(), "file", info.st_size, sha]
+                files += 1
+                size += info.st_size
+        digest.update(encode(record) + b"\n")
+    if fs.identity(root) != key:
+        raise ValueError(f"Directory was replaced: {root}")
+    return Tree(key, digest.hexdigest(), files, size)
+
+
+def _stage(source: Path, backup: Path, expected: Tree):
+    mkdir(backup.parent)
+    if measure(source) != expected:
+        raise ValueError("Directory contents changed before staging.")
+    fs.rename(source, backup)
+    try:
+        if measure(backup) != expected:
+            raise ValueError("Directory changed while moving.")
+    except BaseException:
+        fs.rename(backup, source)
+        raise
+
+
+def migrate(source: Path, destination: Path, state: Path, policy: Policy, *, execute=False):
+    source = fs.checked(source)
+    destination = fs.checked(destination, missing=True)
+    for path in (source, destination):
+        _guard(path, state, policy)
+    if not source.is_dir() or destination.exists() or overlap(source, destination):
+        raise ValueError("Choose a source directory and an entirely new, separate destination.")
+    tree = measure(source)
+    parent = next(p for p in destination.parents if p.exists())
+    if shutil.disk_usage(parent).free < tree.size + 100 * 1024**2:
+        raise ValueError("Destination requires the source size plus 100 MiB free.")
+    result = {"source": str(source), "destination": str(destination), "files": tree.files,
+              "bytes": tree.size, "sha256": tree.digest, "dry_run": not execute}
+    if execute:
+        with Journal(state) as journal:
+            with journal.operation("migrate", source, identity=tree.identity, size=tree.size,
+                                   digest=tree.digest, destination=destination) as op:
+                mkdir(destination.parent)
+                destination.mkdir()
+                destination_key = fs.identity(destination)
+                if measure(source, copy_to=destination) != tree:
+                    raise ValueError("Source changed while copying.")
+                copy = measure(destination)
+                if (copy.identity != destination_key or copy.identity == tree.identity
+                        or copy.digest != tree.digest):
+                    raise ValueError("Destination verification failed. The source has been retained.")
+                _stage(source, staged(source, op), tree)
+        result["journal"] = str(journal.path)
+    return result
+
+
+def drive_caches(root, state: Path, policy: Policy, *, execute=False):
+    from . import drivefs
+
+    if execute and root is not None:
+        raise ValueError("An explicit DriveFS root is only for inspection.")
+    paths = drivefs.discover() if root is None else drivefs.caches(fs.checked(root))
+    result = {"dry_run": not execute, "caches": [], "journal": None}
+    for path in paths:
+        _guard(path, state, policy, cache=True)
+        sizes = [p.stat().st_size for p in _walk(path) if p.is_file()]
+        result["caches"].append({"path": str(path), "files": len(sizes), "bytes": sum(sizes)})
+    if paths and execute:
+        drivefs.ensure_stopped()
+        with Journal(state) as journal:
+            for path in paths:
+                tree = measure(path)
+                with journal.operation("drivefs", path, identity=tree.identity, size=tree.size,
+                                       digest=tree.digest) as op:
+                    drivefs.ensure_stopped()
+                    _stage(path, staged(path, op), tree)
+        result["journal"] = str(journal.path)
+    return result

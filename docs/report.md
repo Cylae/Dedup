@@ -1,0 +1,56 @@
+# Review a scan in your browser
+
+Pick an existing folder and a new report filename. This example includes files
+smaller than 1 MiB.
+
+```powershell
+python -m dedup scan .\samples --min-size 0 --report .\report.html
+```
+
+Open `report.html` in a browser with JavaScript enabled. Everything the page
+needs is embedded in the file. The page makes no network requests and cannot
+apply a plan. Keep the HTML and any CSV exports private. They can contain full
+paths, checksums, Drive object IDs and warning messages.
+
+## Find the copies that matter
+
+1. Check **Scan warnings** if present. The indexed and skipped counts refer to
+   the full scan. The dark panel summarizes all matching groups across pages.
+2. Search for a filename, path fragment, ID or digest. A match on any copy or
+   known hardlink path brings back the entire group. Choose **Mixed** to find
+   groups with both local and Drive copies.
+3. Expand a row. The suggested survivor comes first, then any search matches.
+   Inspect modification times in UTC, file identities and checksums. Use
+   **Show more copies** for groups with over 25 entries.
+4. Select the bookmark beside each group to keep it on your shortlist. To
+   export all bookmarked groups, choose **Reset filters**, then **Shortlist**,
+   then **Export matches as CSV**. Closing or reloading the page clears the
+   shortlist.
+
+The download includes every copy in every matching group, including survivors
+and entries on other pages. Search and filters narrow the export. The
+`PeerPathsJSON` column lists known hardlink names. Cells that could start
+spreadsheet formulas get a leading apostrophe. The HTML still contains the
+entire scan report even after filtering.
+
+## Read the estimates
+
+**Distinct copies** counts one local file once, even if it has several hardlink
+names. **Potential savings** adds the logical sizes of extra copies. It excludes
+the suggested survivor, protected copies and files with hardlink names outside
+the scan scope. Actual storage released depends on strategy, allocation and
+retention.
+
+| Filter | What to check |
+| --- | --- |
+| Protected copies | Protection applies to all names of the same local file. |
+| Hardlink peers | Expand the list of paths sharing one file. Edits through any of these names affect all of them. |
+| Incomplete coverage | At least one known hardlink name is outside the scan. The planner leaves that file in place. |
+| MD5 fallback | A [Drive copy](drive.md) lacks SHA-256. Check the originals before acting. |
+
+Expand **Compare strategies for the full scan** to see how many actions each
+strategy could take. The comparison always covers the original scan, regardless
+of filters. For two eligible 8 MiB local copies on one volume, a hardlink plan
+and a quarantine plan can each show 8 MiB. Those rows describe alternative
+ways to handle the same copy. Adding them would double-count it. Quarantine
+and Drive Trash retain the bytes.

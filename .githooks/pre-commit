@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-
-# Preserve Git's GIT_INDEX_FILE, including temporary indexes for partial commits.
-exec .autonomy/gatekeeper --fast --staged </dev/null

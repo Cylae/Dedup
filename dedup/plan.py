@@ -1,0 +1,179 @@
+"""Deterministic planning, explicit interactive choices and saved plan verification."""
+
+import hashlib
+from collections import defaultdict
+from dataclasses import asdict
+from functools import lru_cache
+from pathlib import Path
+
+from . import drive, filesystem as fs
+from .model import Action, Entry, Group, Scan
+from .scan import Scanner
+from .storage import Policy, combine, encode, policy_from
+
+STRATEGIES = ("quarantine", "hardlink", "trash", "smart-quarantine", "smart-trash")
+
+
+def matches(a: Entry, b: Entry) -> bool:
+    if a.size != b.size or a.key == b.key:
+        return False
+    if a.sha256 and b.sha256:
+        return a.sha256 == b.sha256
+    return "drive" in (a.source, b.source) and bool(a.md5 and a.md5 == b.md5)
+
+
+def _eligible(a: Entry, b: Entry) -> bool:
+    try:
+        return (a.source == b.source == "local" and not a.protected and a.covered
+                and b.links == 1 and fs.linkable(Path(a.path), Path(b.path)))
+    except (ValueError, OSError):
+        return False
+
+
+def actions(groups: list[Group], strategy: str, *, allow_peers=False, choices=None,
+            eligible=_eligible) -> list[Action]:
+    if strategy not in STRATEGIES:
+        raise ValueError("Unknown cleanup strategy.")
+    plan = []
+    for group in groups:
+        members = group.entries
+        if choices is not None:
+            choice = choices.get(group.id)
+            if choice is None:
+                continue
+            if not isinstance(choice, dict) or set(choice) != {"keep", "targets"}:
+                raise ValueError("Invalid review decision.")
+            selected = choice["targets"]
+            if not isinstance(selected, list) or not all(isinstance(p, str) for p in selected):
+                raise ValueError("Invalid selected targets.")
+            by_path = {e.path: e for e in members}
+            if (not isinstance(choice["keep"], str) or choice["keep"] not in by_path
+                    or len(set(selected)) != len(selected) or not set(selected) <= by_path.keys()
+                    or choice["keep"] in selected):
+                raise ValueError("Reviewed paths have changed or conflict.")
+            members = [by_path[choice["keep"]], *(by_path[p] for p in selected)]
+
+        batches = [members]
+        if strategy == "hardlink" and choices is None:
+            volumes = defaultdict(list)
+            for entry in members:
+                if entry.source == "local":
+                    # Group by device even if mount points share the same POSIX anchor.
+                    volumes[Path(entry.path).stat().st_dev].append(entry)
+            batches = volumes.values()
+
+        for batch in batches:
+            survivor = batch[0]
+            capacity = 1023 - survivor.links
+            for target in batch[1:]:
+                if target.protected or not target.covered or not matches(survivor, target):
+                    continue
+                if target.source == "drive":
+                    if strategy not in ("trash", "smart-trash"):
+                        continue
+                    action = "trash"
+                elif (strategy in ("hardlink", "smart-quarantine", "smart-trash")
+                      and capacity > 0 and eligible(survivor, target)):
+                    action = "hardlink"
+                    capacity -= 1
+                elif (strategy in ("quarantine", "smart-quarantine")
+                      and (target.links == 1 or allow_peers)):
+                    action = "quarantine"
+                else:
+                    continue
+                plan.append(Action(group.id, action, target, survivor))
+    return plan
+
+
+def compare(groups: list[Group], *, allow_peers=False) -> list[dict]:
+    result = []
+    eligible = lru_cache(maxsize=None)(_eligible)
+    for strategy in STRATEGIES:
+        rows = actions(groups, strategy, allow_peers=allow_peers, eligible=eligible)
+        result.append({
+            "strategy": strategy,
+            "actions": len(rows),
+            "bytes": sum(r.target.size for r in rows),
+            **{kind: sum(r.action == kind for r in rows) for kind in ("quarantine", "hardlink", "trash")},
+        })
+    return result
+
+
+def review(groups, strategy, allow_peers, ask=input, show=print):
+    """Persist explicit path choices so a re-scan cannot substitute a different target."""
+    choices = {}
+    for index, group in enumerate(groups, 1):
+        show(f"\nGroup {index}/{len(groups)} · {group.evidence} · {group.entries[0].size:,} bytes each")
+        for n, entry in enumerate(group.entries, 1):
+            flags = ["suggested"] if n == 1 else []
+            if entry.protected:
+                flags.append("protected")
+            if not entry.covered:
+                flags.append("external peers")
+            show(f"  {n}  {entry.path}  {' '.join(flags)}")
+            for peer in entry.peers:
+                if peer != entry.path:
+                    show(f"       = {peer}")
+        while True:
+            reply = ask("Keep number, optionally followed by target numbers (Enter skips, q ends): ").strip()
+            if not reply:
+                break
+            if reply.lower() == "q":
+                return choices
+            try:
+                numbers = [int(i) - 1 for i in reply.replace(",", " ").split()]
+                if (not numbers or len(numbers) != len(set(numbers)) or min(numbers) < 0
+                        or max(numbers) >= len(group.entries)):
+                    raise ValueError
+            except ValueError:
+                show("Use different copy numbers from this group.")
+                continue
+            keep = group.entries[numbers[0]].path
+            targets = ([group.entries[n].path for n in numbers[1:]] if len(numbers) > 1 else
+                       [e.path for e in group.entries if e.path != keep])
+            decision = {group.id: {"keep": keep, "targets": targets}}
+            rows = actions([group], strategy, choices=decision, allow_peers=allow_peers)
+            if not rows or (len(numbers) > 1 and len(rows) != len(targets)):
+                show("Some requested actions are ineligible. Choose again or skip.")
+                continue
+            choices.update(decision)
+            break
+    return choices
+
+
+def document(state: Path, roots: list[str], remote: str | None, policy: Policy,
+             include_empty: bool, strategy: str, allow_peers: bool, choices, scan: Scan):
+    rows = actions(scan.groups, strategy, choices=choices, allow_peers=allow_peers)
+    data = {
+        "format": "dedup-plan-1", "state": str(state), "roots": roots, "drive": remote,
+        "policy": asdict(policy), "include_empty": include_empty, "strategy": strategy,
+        "allow_peers": allow_peers, "choices": choices, "actions": [asdict(r) for r in rows],
+    }
+    return data, rows
+
+
+def approval(data) -> str:
+    return hashlib.sha256(encode(data)).hexdigest()
+
+
+def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int):
+    """Use the document only as scan options. Never deserialize rows into executable actions."""
+    keys = {"format", "state", "roots", "drive", "policy", "include_empty", "strategy",
+            "allow_peers", "choices", "actions"}
+    if (not isinstance(data, dict) or set(data) != keys or data["format"] != "dedup-plan-1"
+            or data["state"] != str(state) or not isinstance(data["roots"], list)
+            or not all(isinstance(p, str) and Path(p).is_absolute() for p in data["roots"])
+            or type(data["include_empty"]) is not bool or type(data["allow_peers"]) is not bool
+            or data["strategy"] not in STRATEGIES or not isinstance(data["actions"], list)
+            or (data["choices"] is not None and not isinstance(data["choices"], dict))):
+        raise ValueError("Invalid plan format, options or state directory.")
+    policy = combine(saved, asdict(policy_from(data["policy"], saved=True)))
+    remote = drive.normalize(data["drive"]) if data["drive"] is not None else None
+    client = drive.Drive(timeout, exclude=policy.exclude) if remote else None
+    scan = Scanner(state, policy, include_empty=data["include_empty"], jobs=jobs).run(
+        data["roots"], client=client, remote=remote)
+    fresh, rows = document(state, data["roots"], remote, policy, data["include_empty"],
+                           data["strategy"], data["allow_peers"], data["choices"], scan)
+    if encode(fresh) != encode(data):
+        raise ValueError("The plan has changed. Review a fresh preview before executing.")
+    return rows, client, policy
