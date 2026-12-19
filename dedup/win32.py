@@ -5,7 +5,7 @@ import msvcrt
 import os
 import re
 from contextlib import ExitStack, contextmanager
-from ctypes.wintypes import BOOL, DWORD, HANDLE, LPVOID, LPCWSTR, LPWSTR, WIN32_FIND_DATAW
+from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID, LPWSTR, WIN32_FIND_DATAW
 from pathlib import Path
 from threading import local
 
@@ -69,10 +69,26 @@ _next_stream = _bind("FindNextStreamW", BOOL, HANDLE, c.POINTER(Stream))
 _device = _bind("QueryDosDeviceW", DWORD, LPCWSTR, LPWSTR, DWORD)
 _type = _bind("GetDriveTypeW", DWORD, LPCWSTR)
 _volume = _bind(
-    "GetVolumeInformationW", BOOL, LPCWSTR, LPWSTR, DWORD, LPVOID, LPVOID, LPVOID, LPWSTR, DWORD,
+    "GetVolumeInformationW",
+    BOOL,
+    LPCWSTR,
+    LPWSTR,
+    DWORD,
+    LPVOID,
+    LPVOID,
+    LPVOID,
+    LPWSTR,
+    DWORD,
 )
 _descriptor = _bind(
-    "GetFileSecurityW", BOOL, LPCWSTR, DWORD, LPVOID, DWORD, c.POINTER(DWORD), dll=_security,
+    "GetFileSecurityW",
+    BOOL,
+    LPCWSTR,
+    DWORD,
+    LPVOID,
+    DWORD,
+    c.POINTER(DWORD),
+    dll=_security,
 )
 
 
@@ -91,13 +107,20 @@ def volume(path: Path) -> str:
     target = c.create_unicode_buffer(32768)
     if not _device(path.drive, target, len(target)):
         raise _error(path)
-    if not re.fullmatch(r"\\Device\\HarddiskVolume\d+", target.value, re.I) or _type(path.anchor) not in (2, 3):
+    if not re.fullmatch(r"\\Device\\HarddiskVolume\d+", target.value, re.I) or _type(
+        path.anchor
+    ) not in (2, 3):
         raise ValueError(f"Expected a directly attached volume: {path.drive}")
     label, fs = c.create_unicode_buffer(261), c.create_unicode_buffer(261)
     if not _volume(path.anchor, label, len(label), None, None, None, fs, len(fs)):
         raise _error(path)
     if label.value.casefold() in {
-        "google drive", "drive file stream", "google drivefs", "dropbox", "icloud drive", "onedrive",
+        "google drive",
+        "drive file stream",
+        "google drivefs",
+        "dropbox",
+        "icloud drive",
+        "onedrive",
     }:
         raise ValueError(f"Cloud volume excluded: {path.drive}")
     return fs.value
@@ -161,7 +184,7 @@ def security(path: Path) -> bytes:
     data = c.create_string_buffer(required.value)
     if not _descriptor(_native(path), 7, data, len(data), c.byref(required)):
         raise _error(path)
-    return data.raw[:required.value]
+    return data.raw[: required.value]
 
 
 def _basic(handle: int, path: Path) -> BasicInfo:
@@ -192,7 +215,13 @@ def _parents(path: Path):
             if not parent.name:
                 continue
             handle = _open(
-                _native(parent), 0xA0, 3, None, _OPEN_EXISTING, _OPEN_REPARSE | _BACKUP_SEMANTICS, None,
+                _native(parent),
+                0xA0,
+                3,
+                None,
+                _OPEN_EXISTING,
+                _OPEN_REPARSE | _BACKUP_SEMANTICS,
+                None,
             )
             if handle == _INVALID:
                 raise _error(parent)
@@ -212,8 +241,13 @@ def reader(path: Path, *, movable=False, lock=False):
     access = _READ | (_DELETE if movable else 0)
     with _parents(path):
         handle = _open(
-            _native(path), access, 0 if lock else 1, None, _OPEN_ALWAYS if lock else _OPEN_EXISTING,
-            _OPEN_REPARSE | _SEQUENTIAL, None,
+            _native(path),
+            access,
+            0 if lock else 1,
+            None,
+            _OPEN_ALWAYS if lock else _OPEN_EXISTING,
+            _OPEN_REPARSE | _SEQUENTIAL,
+            None,
         )
         if handle == _INVALID:
             raise _error(path)
@@ -272,9 +306,16 @@ def discard(path: Path) -> None:
 
 class _ProcessEntry(c.Structure):
     _fields_ = [
-        ("size", DWORD), ("usage", DWORD), ("pid", DWORD), ("heap", c.c_size_t),
-        ("module", DWORD), ("threads", DWORD), ("parent", DWORD), ("priority", c.c_long),
-        ("flags", DWORD), ("name", c.c_wchar * 260),
+        ("size", DWORD),
+        ("usage", DWORD),
+        ("pid", DWORD),
+        ("heap", c.c_size_t),
+        ("module", DWORD),
+        ("threads", DWORD),
+        ("parent", DWORD),
+        ("priority", c.c_long),
+        ("flags", DWORD),
+        ("name", c.c_wchar * 260),
     ]
 
 

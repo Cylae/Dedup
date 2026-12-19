@@ -8,7 +8,6 @@ from unittest.mock import patch
 
 from dedup import audit
 
-
 HERE = Path(__file__).resolve()
 USAGE = SimpleNamespace(total=2**42, used=0, free=2**42)
 
@@ -28,7 +27,7 @@ class VolumeReports(unittest.TestCase):
         self.assertIsNone(report["hardware"])
         self.run.assert_not_called()
         self.usage.assert_called_once_with(HERE.parent)
-        volume, = report["volumes"]
+        (volume,) = report["volumes"]
         self.assertEqual(volume["paths"], [str(HERE), str(HERE.parent)])
         self.assertEqual(volume["free_bytes"], 2**42)
         text = audit.to_text(report)
@@ -42,8 +41,10 @@ class VolumeReports(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_optional_failures_preserve_space_readings(self):
-        with patch.object(audit, "_hardware", side_effect=PermissionError("denied")), \
-                patch.object(audit, "_smartctl", side_effect=OSError("unavailable")):
+        with (
+            patch.object(audit, "_hardware", side_effect=PermissionError("denied")),
+            patch.object(audit, "_smartctl", side_effect=OSError("unavailable")),
+        ):
             report = audit.audit([], hardware=True, smart=True)
         self.assertEqual(len(report["warnings"]), 2)
         self.assertIn("denied", audit.to_text(report))
@@ -75,17 +76,23 @@ class Diagnostics(unittest.TestCase):
     def test_smart_ata_and_nvme_keep_zero_readings_and_nonzero_status(self):
         self.run.side_effect = [
             response(b'{"devices":[{"name":"/dev/sda","type":"ata"},{"name":"/dev/nvme0"}]}'),
-            response(b'{"serial_number":"omitted","ata_smart_attributes":{"table":['
-                     b'{"id":5,"raw":{"value":14}},{"id":197,"raw":{"value":0}},'
-                     b'{"id":198,"raw":{"value":3}}]},"smart_status":{"passed":false}}', 8),
-            response(b'{"nvme_smart_health_information_log":{"temperature":31,'
-                     b'"percentage_used":0,"media_errors":123456789123456789}}'),
+            response(
+                b'{"serial_number":"omitted","ata_smart_attributes":{"table":['
+                b'{"id":5,"raw":{"value":14}},{"id":197,"raw":{"value":0}},'
+                b'{"id":198,"raw":{"value":3}}]},"smart_status":{"passed":false}}',
+                8,
+            ),
+            response(
+                b'{"nvme_smart_health_information_log":{"temperature":31,'
+                b'"percentage_used":0,"media_errors":123456789123456789}}'
+            ),
         ]
         report = audit.audit([str(HERE)], smart=True)
         ata, nvme = report["smart"]["devices"]
         self.assertNotIn("omitted", str(report))
-        self.assertEqual((ata["ata_reallocated"], ata["ata_pending"], ata["ata_offline_uncorrectable"]),
-                         (14, 0, 3))
+        self.assertEqual(
+            (ata["ata_reallocated"], ata["ata_pending"], ata["ata_offline_uncorrectable"]), (14, 0, 3)
+        )
         self.assertFalse(ata["passed"])
         self.assertIn("status 8", report["warnings"][0])
         self.assertEqual(nvme["nvme_media_errors"], 123456789123456789)

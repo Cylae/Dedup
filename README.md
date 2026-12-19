@@ -1,0 +1,93 @@
+# Dedup
+
+Find identical files across local folders and Google Drive. Review a proposed survivor for each group, compare five cleanup strategies and recover quarantined files from a journal.
+
+**Windows 10 or 11 · Python 3.12+ · No third-party Python packages required**
+
+## One-click review
+
+Double-click **[One-Click.cmd](One-Click.cmd)** and choose a folder. Dedup scans it once, opens the offline explorer in your browser and leaves the originals untouched. Cancel the picker to exit without a scan.
+
+From PowerShell in this checkout, you can also run the command directly.
+
+```powershell
+python -m dedup one-click "$HOME\Downloads"
+```
+
+With no path, the command scans the current directory. Use `--no-open` to skip opening a browser. The picker requires Tk, included in the standard Windows Python installer. With fresh settings, one-click includes every nonempty file. A saved minimum or explicit `--min-size` takes precedence.
+
+Each run creates a separate directory under `.dedup\reviews` with three files.
+
+| File | How to use it |
+| --- | --- |
+| `report.html` | [Explore matches](docs/report.md), filter by location, inspect hardlinks and export a shortlist. |
+| `actions.csv` | Review the target, survivor and all affected names for every proposed quarantine action. |
+| `plan.json` | Keep this with the approval hash shown in the report. Only the separate `apply` command can carry out the plan. |
+
+These files contain private paths. Keep them on a trusted local volume. A shortlist changes only what you see and export in the browser.
+
+## First run without personal files
+
+Run the [sample](examples/preview.py) to create and scan three small files inside this checkout. It protects the original, prints the proposed action and removes its temporary data on exit.
+
+```powershell
+python -B examples/preview.py
+```
+
+| File | Contents | Decision |
+| --- | --- | --- |
+| original.txt | invoice 01 | Keep the protected original |
+| copy.txt | invoice 01 | Propose quarantine |
+| edited.txt | invoice 02 | Leave the different content alone |
+
+## Choose your workflow
+
+| Goal | Command |
+| --- | --- |
+| Scan without writing reports | `python -m dedup scan .\Photos --min-size 0` |
+| Compare strategies | `python -m dedup compare .\Photos .\Backup` |
+| Choose survivors interactively | `python -m dedup plan .\Photos --review --save picks.plan.json` |
+| Include [Google Drive](docs/drive.md) | `python -m dedup scan .\Photos --drive gdrive:Photos` |
+| List [recovery journals](docs/recovery.md) | `python -m dedup sessions` |
+| Inspect [storage capacity](docs/audit.md) | `python -m dedup audit .` |
+| Preview a [verified migration](docs/recovery.md#move-a-directory) | `python -m dedup migrate D:\Photos E:\Photos` |
+| Inspect Drive for desktop caches | `python -m dedup drivefs` |
+| Check all options | `python -m dedup --help` |
+
+Regular scans and plans default to **1 MiB** and require a scope. Size is in bytes. Use `--min-size 0` for small files and add `--include-empty` for empty ones.
+
+## Apply a reviewed plan
+
+Make a backup before consolidating files. In the following example, replace the path with the plan you reviewed. Keep using the same working directory or pass the same `--state` directory to every command.
+
+```powershell
+$plan = Read-Host 'Path to the reviewed plan.json'
+python -m dedup apply $plan
+```
+
+Read each action and compare the approval hash to the one saved at creation. To proceed, enter the original hash when prompted by PowerShell.
+
+```powershell
+$approval = Read-Host 'Approval hash from the reviewed plan'
+python -m dedup apply $plan --execute $approval
+```
+
+Dedup rebuilds the plan from a fresh scan, checks it against the reviewed actions and verifies each pair again before acting. A changed target, survivor or applicable protection can stop the run. The hash identifies the plan contents. Anyone who can replace both a plan and its hash can present a different plan, so use only your own trusted files.
+
+**Keep the journal path.** A batch can stop after some actions succeed. [Preview recovery](docs/recovery.md) before retrying. Quarantine retains the original data on the same volume. Hardlinks share future edits and a completed replacement has no independent backup. Restore Drive Trash through Google Drive.
+
+## Build and verification
+
+```powershell
+python -B -m unittest discover -v
+python -B scripts/build.py
+python -B dist/dedup.pyz --help
+```
+
+The portable archive needs a Python interpreter. Node.js enables the optional offline explorer interaction test. No test needs a live Drive account or elevated hardware access.
+
+- [Commands and settings](docs/commands.md) explains scope, policies, approvals, exports and interactive selection.
+- [Design and upgrade notes](docs/design.md) covers the rewrite, safety boundaries and changes from DedupMaster Pro 3.1.
+- [Development guide](docs/development.md) explains the test suite, portable build and remaining validation limits.
+
+**Upgrading from 3.1** — Keep the old release available for its manifests. Version 4 uses a separate CLI, state directory and journal format. Recreate your protections and exclusions before applying a new plan.

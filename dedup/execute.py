@@ -15,8 +15,12 @@ from .storage import Policy, mkdir
 
 def _check_names(path: Path, expected: set[Path]):
     names = set(fs.peers(path)) if os.name == "nt" else expected
-    if (path not in expected or names != expected or path.stat().st_nlink != len(expected)
-            or any(fs.identity(name) != fs.identity(path) for name in expected)):
+    if (
+        path not in expected
+        or names != expected
+        or path.stat().st_nlink != len(expected)
+        or any(fs.identity(name) != fs.identity(path) for name in expected)
+    ):
         raise ValueError(f"Hardlink names changed: {path}")
 
 
@@ -47,8 +51,11 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool)
             raise ValueError(f"Ineligible target or mismatched pair: {b.path}")
         for e in (a, b):
             if e.source == "local":
-                if (e.path not in e.peers or e.links != len(set(e.peers))
-                        or any(policy.blocked(Path(n), state) for n in e.peers)):
+                if (
+                    e.path not in e.peers
+                    or e.links != len(set(e.peers))
+                    or any(policy.blocked(Path(n), state) for n in e.peers)
+                ):
                     raise ValueError(f"Blocked or incomplete peer set: {e.path}")
                 protected = any(policy.protected(n) for n in e.peers)
             elif e.source == "drive":
@@ -59,8 +66,14 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool)
                 raise ValueError(f"Protected file: {e.path}")
         if row.action == "hardlink":
             capacity[a.key] += 1
-            if (a.protected or not a.covered or a.source != "local" or b.source != "local"
-                    or a.links + capacity[a.key] > 1023 or not fs.linkable(Path(a.path), Path(b.path))):
+            if (
+                a.protected
+                or not a.covered
+                or a.source != "local"
+                or b.source != "local"
+                or a.links + capacity[a.key] > 1023
+                or not fs.linkable(Path(a.path), Path(b.path))
+            ):
                 raise ValueError("Cannot share data for this pair.")
         elif row.action == "trash" and b.source == "drive":
             continue
@@ -100,17 +113,31 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
             names = set(map(Path, a.peers)) | additions[a.key]
             with _verified(a, client, names):
                 if row.action == "trash":
-                    with journal.operation("trash", b.path, identity=b.identity, size=b.size,
-                                           digest=b.sha256 or b.md5, destination=a.path):
+                    with journal.operation(
+                        "trash",
+                        b.path,
+                        identity=b.identity,
+                        size=b.size,
+                        digest=b.sha256 or b.md5,
+                        destination=a.path,
+                    ):
                         client.trash(b)
                     continue
                 remaining = set(map(Path, b.peers))
                 for path in sorted(remaining):
                     with _verified(b, client, remaining, target=path):
-                        with journal.operation(row.action, path, identity=b.identity, size=b.size,
-                                               digest=b.sha256, destination=a.path) as op:
+                        with journal.operation(
+                            row.action,
+                            path,
+                            identity=b.identity,
+                            size=b.size,
+                            digest=b.sha256,
+                            destination=a.path,
+                        ) as op:
                             backup = staged(path, op)
-                            if policy.protected(str(backup)) or policy.blocked_by_exclusion(backup, state):
+                            if policy.protected(str(backup)) or policy.blocked_by_exclusion(
+                                backup, state
+                            ):
                                 raise ValueError("Cannot stage in a protected or excluded directory.")
                             mkdir(backup.parent)
                             if row.action == "hardlink":

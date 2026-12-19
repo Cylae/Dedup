@@ -40,9 +40,21 @@ class PortableBuild(unittest.TestCase):
             (source / file).write_bytes(b"matched")
         report = self.root / "report.html"
         result = subprocess.run(
-            [sys.executable, "-I", "-B", self.bundle, "scan", source, "--min-size", "0",
-             "--report", report],
-            cwd=self.root, capture_output=True, timeout=30,
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                self.bundle,
+                "scan",
+                source,
+                "--min-size",
+                "0",
+                "--report",
+                report,
+            ],
+            cwd=self.root,
+            capture_output=True,
+            timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         page = report.read_text(encoding="utf-8")
@@ -65,6 +77,7 @@ class PortableBuild(unittest.TestCase):
         alias = self.root / "alias"
         if os.name == "nt":
             import _winapi
+
             _winapi.CreateJunction(str(target), str(alias))
             self.addCleanup(alias.rmdir)
         else:

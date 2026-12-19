@@ -9,7 +9,6 @@ from unittest.mock import Mock, patch
 
 from dedup import drivefs
 
-
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ("machine", r"SOFTWARE\Policies\Google\DriveFS")
 USER = ("user", r"SOFTWARE\Google\DriveFS")
@@ -25,8 +24,12 @@ class DriveFS(unittest.TestCase):
         self.root = Path(sandbox.name)
         self.values = {}
         self.registry = Mock(
-            HKEY_LOCAL_MACHINE="machine", HKEY_CURRENT_USER="user", REG_SZ=1, REG_EXPAND_SZ=2,
-            KEY_READ=1, KEY_WOW64_64KEY=2,
+            HKEY_LOCAL_MACHINE="machine",
+            HKEY_CURRENT_USER="user",
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            KEY_READ=1,
+            KEY_WOW64_64KEY=2,
         )
         self.registry.OpenKey.side_effect = lambda hive, key, *_: nullcontext((hive, key))
         self.registry.QueryValueEx.side_effect = self._read

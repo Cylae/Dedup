@@ -18,19 +18,37 @@ from dedup.model import Entry
 def report():
     entry = asdict(Entry("a", 1024, 0, "inode", sha256="c" * 64))
     pair = [entry, dict(entry, path="b", identity="second")]
-    groups = [dict(id=f"group-{i}", entries=pair, potential=i,
-                   evidence="sha256", kind="local") for i in range(27)]
-    groups.append(dict(
-        id="album", kind="mixed", evidence="md5", potential=0,
-        entries=[
-            dict(entry, links=2, peers=["a", "other/alias"], protected=True, covered=False),
-            dict(entry, path='  =IF("x",1,0)', identity="@remote", source="drive",
-                 sha256="", md5="f" * 32),
+    groups = [
+        dict(id=f"group-{i}", entries=pair, potential=i, evidence="sha256", kind="local")
+        for i in range(27)
+    ]
+    groups.append(
+        dict(
+            id="album",
+            kind="mixed",
+            evidence="md5",
+            potential=0,
+            entries=[
+                dict(entry, links=2, peers=["a", "other/alias"], protected=True, covered=False),
+                dict(
+                    entry,
+                    path='  =IF("x",1,0)',
+                    identity="@remote",
+                    source="drive",
+                    sha256="",
+                    md5="f" * 32,
+                ),
+            ],
+        )
+    )
+    return dict(
+        groups=groups,
+        warnings=["Unable to open file"],
+        stats=dict(indexed=56, skipped=1),
+        comparison=[
+            dict(strategy="quarantine", actions=27, bytes=123, quarantine=27, hardlink=0, trash=0)
         ],
-    ))
-    return dict(groups=groups, warnings=["Unable to open file"], stats=dict(indexed=56, skipped=1),
-                comparison=[dict(strategy="quarantine", actions=27, bytes=123, quarantine=27,
-                                 hardlink=0, trash=0)])
+    )
 
 
 class ExplorerTests(unittest.TestCase):
@@ -146,13 +164,16 @@ class ExplorerTests(unittest.TestCase):
         assert.equal(elements["empty-title"].textContent,"No duplicate groups found");
         """
         source = f"const ids = {json.dumps(ids)}, json = {json.dumps(payload)};\n"
-        result = subprocess.run([shutil.which("node"), "-"],
-                                input=(source + fixture + script + checks).encode(),
-                                capture_output=True, timeout=15)
+        result = subprocess.run(
+            [shutil.which("node"), "-"],
+            input=(source + fixture + script + checks).encode(),
+            capture_output=True,
+            timeout=15,
+        )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         rows = list(csv.DictReader(io.StringIO(result.stdout.decode())))
         self.assertEqual(len(rows), 2)
         self.assertEqual([r["Survivor"] for r in rows], ["true", "false"])
         self.assertEqual(json.loads(rows[0]["PeerPathsJSON"]), ["a", "other/alias"])
-        self.assertEqual(rows[1]["Path"], "'  =IF(\"x\",1,0)")
+        self.assertEqual(rows[1]["Path"], '\'  =IF("x",1,0)')
         self.assertEqual(rows[1]["Identity"], "'@remote")

@@ -60,8 +60,11 @@ def _root() -> Path:
                 value, kind = winreg.QueryValueEx(handle, "ContentCachePath")
         except FileNotFoundError:
             continue
-        if (kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ)
-                or not isinstance(value, str) or not value.strip()):
+        if (
+            kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ)
+            or not isinstance(value, str)
+            or not value.strip()
+        ):
             raise ValueError("Invalid DriveFS ContentCachePath registry value.")
         expanded = winreg.ExpandEnvironmentStrings(value.strip())
         if not Path(expanded).is_absolute() or re.search(r"%[^%]+%", expanded):

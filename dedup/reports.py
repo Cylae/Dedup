@@ -2,6 +2,7 @@
 
 import csv
 import io
+import json
 from dataclasses import asdict
 from pathlib import Path
 
@@ -12,8 +13,9 @@ from .storage import encode, publish
 
 
 def sheet(value):
-    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n"))
-                                   or value.lstrip().startswith(("=", "+", "-", "@"))):
+    if isinstance(value, str) and (
+        value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))
+    ):
         return "'" + value
     return value
 
@@ -35,19 +37,44 @@ def export(path: Path, data: dict):
     elif suffix == ".csv":
         if "plan" in data:
             content = _csv(
-                ("group", "action", "target", "keep", "bytes", "links"),
-                ((r["group"], r["action"], r["target"]["path"], r["survivor"]["path"],
-                  r["target"]["size"], r["target"]["links"]) for r in data["plan"]["actions"]))
+                ("group", "action", "target", "keep", "bytes", "links", "target_peers_json"),
+                (
+                    (
+                        r["group"],
+                        r["action"],
+                        r["target"]["path"],
+                        r["survivor"]["path"],
+                        r["target"]["size"],
+                        r["target"]["links"],
+                        json.dumps(r["target"]["peers"], ensure_ascii=False),
+                    )
+                    for r in data["plan"]["actions"]
+                ),
+            )
         elif data["command"] == "compare":
             keys = ("strategy", "actions", "hardlink", "quarantine", "trash", "bytes")
             content = _csv(keys, ([row[k] for k in keys] for row in data["comparison"]))
         else:
-            keys = ("source", "path", "size", "mtime_ns", "identity", "links", "protected",
-                    "covered", "sha256", "md5")
+            keys = (
+                "source",
+                "path",
+                "size",
+                "mtime_ns",
+                "identity",
+                "links",
+                "protected",
+                "covered",
+                "sha256",
+                "md5",
+            )
             content = _csv(
                 ("group", "kind", "keep", *keys),
-                ((g["id"], g["kind"], n == 0, *(e[k] for k in keys))
-                 for g in data["groups"] for n, e in enumerate(g["entries"])))
+                (
+                    (g["id"], g["kind"], n == 0, *(e[k] for k in keys))
+                    for g in data["groups"]
+                    for n, e in enumerate(g["entries"])
+                ),
+            )
     else:
         raise ValueError("Use .html, .json or .csv for a report.")
     publish(path, content)
@@ -60,11 +87,17 @@ def summary(scan: Scan, command: str, *, allow_peers: bool, comparison: bool):
     return data
 
 
+def _count(number, noun):
+    return f"{number:,} {noun}{'' if number == 1 else 's'}"
+
+
 def show(data: dict):
     if "stats" in data:
         stats = data["stats"]
-        print(f"{stats['indexed']:,} files indexed   {stats['groups']:,} duplicate groups   "
-              f"{stats['potential']:,} potential bytes   {stats['skipped']:,} skipped")
+        print(
+            f"{_count(stats['indexed'], 'file')} indexed   {_count(stats['groups'], 'duplicate group')}   "
+            f"{stats['potential']:,} potential bytes   {stats['skipped']:,} skipped"
+        )
         for warning in data["warnings"]:
             print(f"Warning  {warning}")
     if data.get("command") == "scan":
@@ -79,11 +112,13 @@ def show(data: dict):
     if data.get("command") == "compare":
         print(f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Logical bytes':>16}")
         for row in data["comparison"]:
-            print(f"{row['strategy']:<20} {row['hardlink']:>6} {row['quarantine']:>12} "
-                  f"{row['trash']:>7} {row['bytes']:>16,}")
+            print(
+                f"{row['strategy']:<20} {row['hardlink']:>6} {row['quarantine']:>12} "
+                f"{row['trash']:>7} {row['bytes']:>16,}"
+            )
     if "plan" in data:
         rows = data["plan"]["actions"]
-        print(f"\nPreview only  {len(rows)} actions")
+        print(f"\nPreview only  {_count(len(rows), 'action')}")
         for row in rows:
             target = row["target"]
             print(f"  {row['action']}  {target['path']}  ({target['size']:,} bytes)")

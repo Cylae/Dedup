@@ -28,8 +28,11 @@ def hashes(stream) -> tuple[str, str]:
 
 def rank(entry: Entry, policy: str) -> tuple:
     preference = {
-        "local": entry.source != "local", "drive": entry.source != "drive",
-        "oldest": entry.mtime_ns, "newest": -entry.mtime_ns, "shortest": len(entry.path),
+        "local": entry.source != "local",
+        "drive": entry.source != "drive",
+        "oldest": entry.mtime_ns,
+        "newest": -entry.mtime_ns,
+        "shortest": len(entry.path),
     }[policy]
     return not entry.protected, preference, entry.mtime_ns, len(entry.path), entry.path
 
@@ -75,26 +78,34 @@ def group_by_digest(entries: list[Entry], keep: str) -> list[Group]:
 
 def assert_current(entry: Entry, path: Path):
     st = path.stat(follow_symlinks=False)
-    if (fs.unsafe(st) or not stat.S_ISREG(st.st_mode) or st.st_size != entry.size
-            or st.st_mtime_ns != entry.mtime_ns or fs.identity(path) != entry.identity):
+    if (
+        fs.unsafe(st)
+        or not stat.S_ISREG(st.st_mode)
+        or st.st_size != entry.size
+        or st.st_mtime_ns != entry.mtime_ns
+        or fs.identity(path) != entry.identity
+    ):
         raise ValueError(f"File changed: {path}")
 
 
-def _read(entry: Entry, quick: bool, cache: dict):
+def _read(entry: Entry, quick: bool, cache: dict | None):
     path = fs.checked(entry.path)
     with fs.lease(path) as stream:
         assert_current(entry, path)
-        changed = fs.change_ns(path) if not quick else 0
+        changed = fs.change_ns(path) if cache is not None and not quick else 0
         key = f"{entry.identity}:{entry.size}:{entry.mtime_ns}:{changed}"
         cached = cache.get(key) if changed else None
         if quick:
             first = stream.read(WINDOW)
             stream.seek(-WINDOW, os.SEEK_END)
             value = hashlib.sha256(first + stream.read(WINDOW)).hexdigest()
-        elif (isinstance(cached, list) and len(cached) == 2
-              and all(isinstance(d, str) for d in cached)
-              and re.fullmatch("[0-9a-f]{64}", cached[0])
-              and re.fullmatch("[0-9a-f]{32}", cached[1])):
+        elif (
+            isinstance(cached, list)
+            and len(cached) == 2
+            and all(isinstance(d, str) for d in cached)
+            and re.fullmatch("[0-9a-f]{64}", cached[0])
+            and re.fullmatch("[0-9a-f]{32}", cached[1])
+        ):
             value = tuple(cached)
         else:
             cached = None
@@ -114,8 +125,9 @@ class Scanner:
         self.empty = include_empty
         self.jobs = jobs
         self.cache = cache
-        self.stats = Counter(indexed=0, skipped=0, local=0, drive=0, peers=0, samples=0,
-                             hashed=0, hits=0)
+        self.stats = Counter(
+            indexed=0, skipped=0, local=0, drive=0, peers=0, samples=0, hashed=0, hits=0
+        )
         self.warnings = []
 
     def _skip(self, path, error):
@@ -175,9 +187,16 @@ class Scanner:
                     protected = any(self.policy.protected(str(p)) for p in names)
                     peer_paths = tuple(sorted(map(str, names)))
                     self.stats["peers"] += len(names) - 1
-                    yield Entry(str(canonical), size, st.st_mtime_ns, fs.identity(canonical),
-                                peers=peer_paths, links=st.st_nlink, protected=protected,
-                                covered=names.issubset(bucket))
+                    yield Entry(
+                        str(canonical),
+                        size,
+                        st.st_mtime_ns,
+                        fs.identity(canonical),
+                        peers=peer_paths,
+                        links=st.st_nlink,
+                        protected=protected,
+                        covered=names.issubset(bucket),
+                    )
                 except (OSError, ValueError) as exc:
                     self._skip(path, exc)
 
@@ -198,7 +217,7 @@ class Scanner:
         with ThreadPoolExecutor(max_workers=self.jobs) as pool:
             # Limit queued futures so a large collection does not create one per file.
             for start in range(0, len(entries), 256):
-                for entry, result in pool.map(work, entries[start:start + 256]):
+                for entry, result in pool.map(work, entries[start : start + 256]):
                     if isinstance(result, Exception):
                         self._skip(entry.path, result)
                     else:
@@ -239,7 +258,7 @@ class Scanner:
                 full.extend(matching)
 
         cache_file = self.state / "hashes.json"
-        cache = {}
+        cache = {} if self.cache else None
         if self.cache and fs.checked(cache_file, missing=True).exists():
             cache = read_json(cache_file)
             if not isinstance(cache, dict):

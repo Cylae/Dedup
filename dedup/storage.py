@@ -8,21 +8,47 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import drive, filesystem as fs
+from . import drive
+from . import filesystem as fs
 
 POLICIES = ("local", "drive", "oldest", "newest", "shortest")
 VAULT = ".dedup-quarantine"
-RESERVED = frozenset({
-    VAULT, ".dedup", "_dedupmaster_quarantine", "$recycle.bin", "system volume information",
-    ".git", "node_modules", "windows", "windows.old", "program files", "program files (x86)",
-    "programdata", "appdata", "recovery", "msocache", "perflogs", "config.msi", "onedrivetemp",
-    "$winreagent", "$sysreset", "found.000", "__pycache__", ".venv",
-})
+RESERVED = frozenset(
+    {
+        VAULT,
+        ".dedup",
+        "_dedupmaster_quarantine",
+        "$recycle.bin",
+        "system volume information",
+        ".git",
+        "node_modules",
+        "windows",
+        "windows.old",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "appdata",
+        "recovery",
+        "msocache",
+        "perflogs",
+        "config.msi",
+        "onedrivetemp",
+        "$winreagent",
+        "$sysreset",
+        "found.000",
+        "__pycache__",
+        ".venv",
+    }
+)
 
 
 def reserved(path: Path) -> bool:
-    return any(part.casefold() in RESERVED or ".dedup_bak_" in part.casefold()
-               or part.casefold().startswith(".dedup-tmp-") for part in path.parts)
+    return any(
+        part.casefold() in RESERVED
+        or ".dedup_bak_" in part.casefold()
+        or part.casefold().startswith(".dedup-tmp-")
+        for part in path.parts
+    )
 
 
 def _unique(items):
@@ -45,8 +71,14 @@ def parse(data: bytes):
 
 
 def encode(data, *, pretty=False) -> bytes:
-    return json.dumps(data, sort_keys=True, ensure_ascii=False, indent=2 if pretty else None,
-                      separators=None if pretty else (",", ":"), allow_nan=False).encode("utf-8")
+    return json.dumps(
+        data,
+        sort_keys=True,
+        ensure_ascii=False,
+        indent=2 if pretty else None,
+        separators=None if pretty else (",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def single(path: Path) -> Path:
@@ -115,8 +147,11 @@ class Policy:
         return path.is_relative_to(state) or local_prefix(path, self.exclude)
 
     def blocked(self, path: Path, state: Path) -> bool:
-        return (reserved(path) or self.blocked_by_exclusion(path, state)
-                or path.suffix.lower() in self.exclude_ext)
+        return (
+            reserved(path)
+            or self.blocked_by_exclusion(path, state)
+            or path.suffix.lower() in self.exclude_ext
+        )
 
     def protected(self, path: str, *, cloud=False) -> bool:
         if cloud:
@@ -129,15 +164,21 @@ class Policy:
 
     def output(self, path: Path, state: Path) -> Path:
         path = fs.checked(path, missing=True)
-        if (path.is_relative_to(state) or VAULT in (p.casefold() for p in path.parts)
-                or local_prefix(path, self.exclude) or self.protected(str(path))):
+        if (
+            path.is_relative_to(state)
+            or VAULT in (p.casefold() for p in path.parts)
+            or local_prefix(path, self.exclude)
+            or self.protected(str(path))
+        ):
             raise ValueError(f"Reserved, protected or excluded output path: {path}")
         return path
 
 
 def policy_from(data: dict, *, saved=False) -> Policy:
     if not isinstance(data, dict) or set(data) != set(asdict(Policy())):
-        raise ValueError("Malformed settings. Expected min_size, keep, protect, exclude and exclude_ext.")
+        raise ValueError(
+            "Malformed settings. Expected min_size, keep, protect, exclude and exclude_ext."
+        )
     if type(data["min_size"]) is not int or not 0 <= data["min_size"] < 2**63:
         raise ValueError("Minimum size must be a nonnegative byte count below 2^63.")
     if data["keep"] not in POLICIES:

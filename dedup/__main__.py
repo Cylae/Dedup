@@ -2,9 +2,11 @@
 
 import argparse
 import sys
+import webbrowser
 from contextlib import nullcontext
 from dataclasses import asdict
-from pathlib import Path
+from datetime import UTC, datetime
+from uuid import uuid4
 
 from . import __version__, audit, drive, execute, plan, reports, trees
 from . import filesystem as fs
@@ -13,48 +15,88 @@ from .scan import Scanner
 from .storage import POLICIES, Policy, combine, encode, locked, publish, read_json, settings
 
 
-def _options(parser):
-    parser.add_argument("--min-size", type=int, metavar="BYTES", help="Minimum file size (default 1048576)")
+def _options(parser, *, quick=False):
+    minimum = 0 if quick else 1048576
+    parser.add_argument(
+        "--min-size",
+        type=int,
+        metavar="BYTES",
+        help=f"Minimum file size (default {minimum} with fresh settings)",
+    )
     parser.add_argument("--keep", choices=POLICIES, help="Survivor preference after protection")
     parser.add_argument("--protect", action="append", metavar="PATH", help="Protect a tree (repeatable)")
-    parser.add_argument("--exclude", action="append", metavar="PATH", help="Skip a local tree (repeatable)")
-    parser.add_argument("--exclude-ext", action="append", metavar="EXT", help="Skip a suffix (repeatable)")
+    parser.add_argument(
+        "--exclude", action="append", metavar="PATH", help="Skip a local tree (repeatable)"
+    )
+    parser.add_argument(
+        "--exclude-ext", action="append", metavar="EXT", help="Skip a suffix (repeatable)"
+    )
 
 
 def _workers(parser):
-    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1, help="Hash workers (default 1)")
+    parser.add_argument(
+        "--jobs", type=int, choices=range(1, 5), default=1, help="Hash workers (default 1)"
+    )
     parser.add_argument("--timeout", type=int, default=3600, help="Drive listing deadline in seconds")
 
 
 def parser():
-    app = argparse.ArgumentParser(prog="dedup", description="Find, review and safely consolidate duplicate files.",
-                                  allow_abbrev=False)
+    app = argparse.ArgumentParser(
+        prog="dedup",
+        description="Find, review and safely consolidate duplicate files.",
+        allow_abbrev=False,
+    )
     app.add_argument("--version", action="version", version=f"Dedup {__version__}")
     sub = app.add_subparsers(dest="command", required=True)
 
-    def command(name, help_text, token=None):
-        p = sub.add_parser(name, help=help_text, description=help_text, allow_abbrev=False)
+    def command(name, help_text, token=None, aliases=()):
+        p = sub.add_parser(
+            name, help=help_text, description=help_text, allow_abbrev=False, aliases=aliases
+        )
+        p.set_defaults(command=name)
         p.add_argument("--state", default=".dedup", help="Private state directory (default ./.dedup)")
         p.add_argument("--json", action="store_true", help="Print the full result as JSON")
         if token:
             p.add_argument("--execute", choices=[token], help="Apply changes instead of previewing")
         return p
 
+    quick = command(
+        "one-click",
+        "Scan, compare, save a quarantine preview and open the offline report",
+        aliases=("One-click", "One-Click"),
+    )
+    quick.add_argument("--pick", action="store_true", help="Choose the folder with a dialog")
+    quick.add_argument(
+        "--no-open", action="store_true", help="Save the report without opening a browser"
+    )
+    quick.set_defaults(strategy="quarantine", review=False)
     scan = command("scan", "Find duplicate groups without changing the originals")
     compare = command("compare", "Compare five cleanup strategies in one scan")
     preview = command("plan", "Review actions and optionally save an approvable plan")
-    for p in (scan, compare, preview):
+    for p in (scan, compare, preview, quick):
         p.add_argument("paths", nargs="*", help="Local files or directories")
         p.add_argument("--drive", metavar="REMOTE", help="Configured Drive folder, e.g. gdrive:Photos")
-        _options(p)
+        _options(p, quick=p is quick)
         _workers(p)
-        p.add_argument("--include-empty", action="store_true", help="Include empty files if minimum size is 0")
+        p.add_argument(
+            "--include-empty", action="store_true", help="Include empty files if minimum size is 0"
+        )
         p.add_argument("--cache", action="store_true", help="Read and refresh the local digest cache")
-        p.add_argument("--report", action="append", default=[], help="New .html, .csv or .json file (repeatable)")
-        p.add_argument("--allow-peers", action="store_true", help="Include all in-scope names in quarantine")
+        if p is not quick:
+            p.add_argument(
+                "--report",
+                action="append",
+                default=[],
+                help="New .html, .csv or .json file (repeatable)",
+            )
+        p.add_argument(
+            "--allow-peers", action="store_true", help="Include all in-scope names in quarantine"
+        )
     preview.add_argument("--strategy", choices=plan.STRATEGIES, default="quarantine")
     preview.add_argument("--save", metavar="PLAN.json", help="Save exact decisions for apply")
-    preview.add_argument("--review", action="store_true", help="Interactively choose copies for each group")
+    preview.add_argument(
+        "--review", action="store_true", help="Interactively choose copies for each group"
+    )
 
     apply = command("apply", "Rebuild and verify a saved plan. Preview unless the approval is supplied")
     apply.add_argument("file", help="File previously written by plan --save")
@@ -74,11 +116,20 @@ def parser():
     hardware.add_argument("paths", nargs="*")
     hardware.add_argument("--hardware", action="store_true", help="Request Windows hardware inventory")
     hardware.add_argument("--smart", action="store_true", help="Query smartctl for device telemetry")
-    hardware.add_argument("--report", action="append", default=[], help="New .txt or .json file (repeatable)")
-    config = command("configure", "Preview or save preferences. Saved settings cannot enable execution", "SAVE")
+    hardware.add_argument(
+        "--report", action="append", default=[], help="New .txt or .json file (repeatable)"
+    )
+    config = command(
+        "configure", "Preview or save preferences. Saved settings cannot enable execution", "SAVE"
+    )
     _options(config)
-    config.add_argument("--clear", choices=("protect", "exclude", "exclude-ext"), action="append",
-                        default=[], help="Clear a saved list (repeatable)")
+    config.add_argument(
+        "--clear",
+        choices=("protect", "exclude", "exclude-ext"),
+        action="append",
+        default=[],
+        help="Clear a saved list (repeatable)",
+    )
     return app
 
 
@@ -86,33 +137,84 @@ def _changes(args):
     return {key: getattr(args, key) for key in asdict(Policy())}
 
 
+def _choose_folder():
+    try:
+        import tkinter
+        from tkinter.filedialog import askdirectory
+    except ImportError as exc:
+        raise ValueError("Install Python with Tk, or pass a folder on the command line.") from exc
+    try:
+        window = tkinter.Tk()
+        try:
+            window.withdraw()
+            return askdirectory(parent=window, title="Dedup — choose a folder to review", mustexist=True)
+        finally:
+            window.destroy()
+    except tkinter.TclError as exc:
+        raise ValueError("Folder picker unavailable. Pass a folder on the command line.") from exc
+
+
 def _scan(args, state, saved):
+    quick = args.command == "one-click"
+    if quick:
+        if args.pick:
+            if args.paths or args.drive is not None:
+                raise ValueError("Use either the picker or explicit scan paths.")
+            folder = _choose_folder()
+            if not folder:
+                return {"cancelled": True}
+            args.paths = [folder]
+        if not args.paths and args.drive is None:
+            args.paths = ["."]
+        if args.min_size is None and not (state / "settings.json").exists():
+            args.min_size = 0
     policy = combine(saved, _changes(args))
     remote = drive.normalize(args.drive) if args.drive is not None else None
     roots = sorted({str(fs.checked(p)) for p in args.paths})
     client = drive.Drive(args.timeout, exclude=policy.exclude) if remote else None
-    outputs = [policy.output(p, state) for p in args.report]
-    save = getattr(args, "save", None)
-    if save is not None:
-        save = policy.output(save, state)
-        if save.suffix.lower() != ".json":
-            raise ValueError("Use a .json filename for a saved plan.")
+    if quick:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        folder = fs.checked(state / "reviews" / f"{stamp}-{uuid4().hex[:8]}", missing=True)
+        outputs = [folder / "report.html", folder / "actions.csv"]
+        save = folder / "plan.json"
+    else:
+        outputs = [policy.output(p, state) for p in args.report]
+        save = getattr(args, "save", None)
+        if save is not None:
+            save = policy.output(save, state)
+            if save.suffix.lower() != ".json":
+                raise ValueError("Use a .json filename for a saved plan.")
     files = outputs + ([save] if save else [])
     if len(set(files)) != len(files) or any(p.exists() for p in files):
         raise ValueError("Each output needs a distinct new file path.")
     if any(p.suffix.lower() not in (".csv", ".html", ".json") for p in outputs):
         raise ValueError("Choose .csv, .html or .json for reports.")
-    scan = Scanner(state, policy, jobs=args.jobs, include_empty=args.include_empty, cache=args.cache).run(
-        roots, remote=remote, client=client)
+    scan = Scanner(
+        state, policy, jobs=args.jobs, include_empty=args.include_empty, cache=args.cache
+    ).run(roots, remote=remote, client=client)
     compare = args.command == "compare" or any(p.suffix.lower() == ".html" for p in outputs)
     data = reports.summary(scan, args.command, allow_peers=args.allow_peers, comparison=compare)
-    if args.command == "plan":
+    if args.command == "plan" or quick:
         choices = None
         if args.review:
-            choices = plan.review(scan.groups, args.strategy, args.allow_peers,
-                                  ask=lambda prompt: _ask(prompt), show=lambda line: print(line, file=sys.stderr))
-        doc, _ = plan.document(state, roots, remote, policy, args.include_empty, args.strategy,
-                               args.allow_peers, choices, scan)
+            choices = plan.review(
+                scan.groups,
+                args.strategy,
+                args.allow_peers,
+                ask=_ask,
+                show=lambda line: print(line, file=sys.stderr),
+            )
+        doc, _ = plan.document(
+            state,
+            roots,
+            remote,
+            policy,
+            args.include_empty,
+            args.strategy,
+            args.allow_peers,
+            choices,
+            scan,
+        )
         data["plan"] = doc
         if save:
             data.update(file=str(save), approval=plan.approval(doc))
@@ -120,6 +222,12 @@ def _scan(args, state, saved):
     data["reports"] = list(map(str, outputs))
     for output in outputs:
         reports.export(output, data)
+    if quick and not args.no_open:
+        try:
+            if not webbrowser.open(outputs[0].as_uri()):
+                print("Open the saved HTML report in your browser.", file=sys.stderr)
+        except (OSError, webbrowser.Error) as exc:
+            print(f"Report saved. Browser launch failed: {exc}", file=sys.stderr)
     return data
 
 
@@ -149,7 +257,7 @@ def dispatch(args):
                 raise ValueError("Keep state outside both migration directories.")
 
     with locked(state) if live else nullcontext(settings(state)) as saved:
-        if cmd in ("scan", "compare", "plan"):
+        if cmd in ("scan", "compare", "plan", "one-click"):
             return _scan(args, state, saved)
         if cmd == "configure":
             changes = _changes(args)
@@ -183,7 +291,11 @@ def dispatch(args):
                 path = saved.output(output, state)
                 if path.suffix.lower() not in (".txt", ".json"):
                     raise ValueError("Use .txt or .json for a storage audit.")
-                content = audit.to_text(report).encode() if path.suffix.lower() == ".txt" else encode(report, pretty=True)
+                content = (
+                    audit.to_text(report).encode()
+                    if path.suffix.lower() == ".txt"
+                    else encode(report, pretty=True)
+                )
                 publish(path, content)
             return report
     raise ValueError("Unknown command.")

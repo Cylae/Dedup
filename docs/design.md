@@ -1,0 +1,45 @@
+# Design and upgrade notes
+
+Dedup 4 is a new Python implementation of the duplicate review and storage workflows previously shipped in DedupMaster Pro 3.1. The Windows filesystem remains the primary target. A small standard-library binding to Windows APIs handles file leases, hardlink enumeration, alternate streams, access checks and rename operations.
+
+## What changed
+
+Review of the earlier implementation highlighted three practical risks. Separate CLI calls could plan different targets, an omitted scan scope could select every fixed disk, and recovery depended on finding both the correct manifest and volume-root quarantine. Version 4 addresses those risks with explicit scope for regular scans, a saved plan that can be reconstructed before execution and per-directory quarantine on the original volume.
+
+| Earlier workflow | Version 4 |
+| --- | --- |
+| PowerShell launcher, module exports and generated script | Python CLI, optional installable console command and deterministic zipapp |
+| Menu or interactive AutoPilot | `one-click`, `compare` and `plan --review` |
+| Session token for a freshly selected plan | Separate `apply` command with the original plan's content hash |
+| Fixed disk discovery when no paths supplied | Explicit path or Drive scope, with current directory as the one-click convenience default |
+| Volume-root quarantine or optional Shell recycling | Same-volume sibling quarantine with a unique ID per moved name. No Shell Recycle Bin backend. |
+| Robocopy with junction exclusions | Exclusive new file creation and content verification. Unsafe or unsupported source entries stop migration. |
+| Automatic Drive client shutdown and restart | Check for a stopped client before staging or restoring its cache |
+| Disk-specific worker selection | A conservative default of one worker and an explicit upper bound of four |
+| Per-user state and automatic scan snapshots | Dedicated state under the working directory, optional digest cache and explicit reports |
+
+**Keep version 3.1 for existing recovery records.** Its PowerShell API, configuration, cached hashes and journal formats are incompatible with this version. Use the [previous source tree](https://github.com/Cylae/Dedup/tree/cf8cd9d) separately to finish outstanding recoveries. Preserve the old manifests, quarantine and backups. Re-enter protections, excluded roots and extensions using `configure`, then compare a fresh preview before any live run. Default exclusions keep the old quarantine and interrupted hardlink backups out of new scans.
+
+## From names to actions
+
+1. **Constrain input.** Resolve Windows long names before checking policies. Validate existing ancestors and reject network or redirected devices, reparse points, offline files and recall placeholders. Apply saved exclusions together with per-scan additions.
+2. **Count physical files.** Group by size, collapse overlapping roots and collect hardlink names. Compare the observed link count with known names. One protected peer protects the whole file. An excluded peer removes it from consideration.
+3. **Filter candidates.** Unique sizes require no content reads. For purely local buckets over 128 KiB per file, sample the first and last 64 KiB. Only matching samples advance. Buckets that contain Drive objects bypass sampling because the server supplies full digests.
+4. **Group by complete evidence.** Local matches require SHA-256. A Drive entry with only MD5 can join an unambiguous equal-size MD5 group. Conflicting known SHA-256 values prevent a weak match. MD5-only evidence is weaker and marked in the explorer.
+5. **Choose survivors.** Rank protection first, then apply the selected preference and deterministic tie-breaks. The five strategies share the same planner. Manual decisions store paths so an index change cannot select a different copy.
+6. **Rebuild before execution.** Hash the canonical JSON plan and compare it to the supplied approval. Re-scan without using the cache and reproduce every row. Reject mismatches, repeated targets and survivor conflicts before opening a journal. Only freshly generated action objects reach execution.
+7. **Verify and record.** Re-open the survivor and target, check live identities, peer names, timestamps and content, then perform the journaled operation. A local file handle on Windows denies competing writes and deletion. The movable target handle permits its own verified rename. Read [recovery](recovery.md) for interruption behavior.
+
+## State and limits
+
+| Location under `--state` | Contents |
+| --- | --- |
+| `settings.json` | Saved defaults. The parser rejects duplicate keys, unknown fields and invalid types. |
+| `hashes.json` | Optional cache refreshed with the latest scan's full-hash candidates. Keys include file identity, length, modification time and filesystem change time. |
+| `reviews/` | Timestamped one-click report, CSV and approval plan directories. |
+| `sessions/` | Append-only JSON Lines history, one newly created file per batch. |
+| `writer.lock` | Persistent marker held exclusively during a write session. Its presence alone does not mean a writer is active. |
+
+The scanner keeps candidate metadata and group results in memory. Worker submission is bounded in chunks of 256. Large reports embed their data in a single HTML file and can consume considerable browser memory. A cache or report is an aid to review. Live execution always obtains fresh evidence.
+
+The plan hash and journal checks detect inconsistent records. They provide no authentication against an attacker who controls the files and the approval channel. Use a private, trusted state directory. A writer using different state, a separate sync client or an application modifying a directory can race the operation. Directory migration is a series of verified copies and moves, without a volume snapshot. A remote path can change between the final check and the Trash request. Maintain an independent backup.

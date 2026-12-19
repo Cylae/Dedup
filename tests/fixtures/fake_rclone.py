@@ -1,5 +1,6 @@
 """Offline process fixture. The executable only exchanges metadata over pipes."""
 
+import hashlib
 import json
 import os
 import sys
@@ -19,9 +20,15 @@ def main(command, *args):
             time.sleep(20)
             return
         row = dict(
-            Path="O'Brien & famille.jpg", IsDir=False, ID="my-drive-object",
-            Size=4, ModTime="2026-02-03T10:00:00Z", Hashes={"sha256": "a" * 64},
+            Path="O'Brien & famille.jpg",
+            IsDir=False,
+            ID="my-drive-object",
+            Size=4,
+            ModTime="2026-02-03T10:00:00Z",
+            Hashes={"sha256": "a" * 64},
         )
+        if mode == "match":
+            row["Hashes"] = {"sha256": hashlib.sha256(b"test").hexdigest()}
         if args[0].endswith(":"):
             row = dict(Path="Photos", IsDir=True, ID="my-directory")
         print("[")

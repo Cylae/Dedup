@@ -1,0 +1,80 @@
+# Commands and settings
+
+Run `python -m dedup COMMAND --help` from the checkout. The portable form is `python dist/dedup.pyz COMMAND`. PowerShell examples assume an existing local folder and unused output names.
+
+## Pick a scope
+
+```powershell
+python -m dedup scan D:\Photos E:\Archive --min-size 0 --protect D:\Photos\Originals
+python -m dedup compare D:\Photos --drive 'gdrive:Photos' --report choices.csv
+python -m dedup one-click D:\Photos E:\Archive --no-open
+```
+
+The local arguments can be files or directories. A Drive-only command needs just `--drive`. A regular scan, comparison or plan with no scope stops. The `one-click` command defaults to the current directory when both arguments are absent. It also accepts `--pick` to choose a folder interactively. Cancelling leaves the filesystem untouched.
+
+Every command accepts `--json` for machine-readable output and `--state PATH` for a dedicated local directory. The default is `.dedup` in the working directory. Keep this location private, separate from exclusions, and outside trees you intend to move. Users sharing a state directory share the writer lock.
+
+### Scan options
+
+These options work with `scan`, `compare`, `plan` and `one-click`.
+
+| Option | Effect |
+| --- | --- |
+| `--min-size BYTES` | Inclusive lower bound. Default 1048576 except for one-click with fresh settings. |
+| `--include-empty` | Include zero-byte entries if the minimum permits. |
+| `--keep local\|drive\|oldest\|newest\|shortest` | Choose the survivor after giving priority to protected copies. Default `local`. Ties use older modification time, shorter path and then path order. |
+| `--protect PATH` | Protect a local file, tree, Drive file or remote folder. Repeat for more paths. Any protected hardlink name protects the file. |
+| `--exclude PATH` | Skip a local path or subtree completely. Repeat for additional mirrors and sync roots. |
+| `--exclude-ext EXT` | Skip the last suffix case-insensitively. Repeat as needed. `tmp` and `.TMP` are equivalent. |
+| `--allow-peers` | Allow quarantine of **all** names of a hardlinked target when every name is in scope. |
+| `--jobs 1..4` | Number of concurrent hashing workers. Start with one on rotational storage. |
+| `--cache` | Read and refresh the digest cache in the state directory. A regular scan without this flag ignores the cache. |
+| `--drive REMOTE` | Add one direct Google Drive profile and optional folder. See [Drive setup](drive.md). |
+| `--timeout SECONDS` | Drive listing deadline from 1 through 86400. Default 3600. |
+
+Previews write only requested outputs. The one-click command always writes its review bundle. With `scan`, `compare` and `plan`, repeat `--report` for distinct, new filenames.
+
+| Extension | Contents |
+| --- | --- |
+| `.html` | Self-contained [explorer](report.md) with five strategy comparisons for the entire scan. |
+| `.csv` | One row per duplicate entry for scans, per strategy for comparisons, or per proposed action for plans. |
+| `.json` | Full report for analysis, including warnings. Only a separate `plan --save` file is accepted by `apply`. |
+
+Review skipped counts and warnings before acting. A skipped file has not been established as unique. Up to 100 warning messages are retained. The scanner omits reserved storage, common Windows system trees, version control metadata, cloud placeholders and reparse points. It filters known sync locations, but custom mirrors should be excluded explicitly.
+
+## Choose a strategy
+
+```powershell
+python -m dedup plan D:\Photos --strategy quarantine --save photos.plan.json --report proposed.csv
+python -m dedup apply photos.plan.json
+```
+
+| Strategy | Proposed actions |
+| --- | --- |
+| `quarantine` | Default. Move eligible extra local copies into same-volume quarantine. |
+| `hardlink` | Keep one eligible local survivor per volume and replace eligible duplicates with links. |
+| `trash` | Move eligible Drive targets to Google Drive Trash. |
+| `smart-quarantine` | Prefer eligible hardlinks to the group survivor and quarantine the remaining eligible local targets. |
+| `smart-trash` | Prefer eligible local hardlinks and move eligible Drive targets to Trash. |
+
+A protected survivor cannot become a hardlink source because writes through another name would change it. Protected targets are always omitted. Drive and local paths may belong to one group. For example, with `--keep drive`, quarantine can move the **last local copy** if a verified Drive copy survives. Use `--protect` to preserve required offline copies.
+
+### Decide group by group
+
+Add `--review` to `plan` and read each numbered group. Type one number to keep that entry and select other eligible targets. Type `2 1 4` to keep entry 2 and select only entries 1 and 4. Press Enter to skip, or `q` to finish with preceding decisions. Review the final action list before authorizing it. A protection or blocked hardlink cannot be overridden through this prompt.
+
+`apply PLAN` rechecks the proposal. `apply PLAN --execute HASH` performs it. Use the complete approval hash from the original trusted preview. An unchanged JSON layout is unnecessary because the approval covers the canonical data. A stale plan needs a fresh review. Details are in the [recovery guide](recovery.md).
+
+## Save defaults
+
+Preview the proposed settings first. Supplying `--execute SAVE` writes them.
+
+```powershell
+python -m dedup configure --keep oldest --protect D:\Originals --exclude-ext tmp
+python -m dedup configure --keep oldest --protect D:\Originals --exclude-ext tmp --execute SAVE
+python -m dedup configure --clear exclude-ext --execute SAVE
+```
+
+`configure` accepts `--min-size`, `--keep`, `--protect`, `--exclude` and `--exclude-ext`. Supplied list settings replace the corresponding saved lists. Omitted settings persist. Clear individual lists with `--clear protect`, `--clear exclude` or `--clear exclude-ext`. Local paths become absolute when saved. A scan adds its per-run protections and exclusions to saved safeguards. Settings cannot enable execution.
+
+The CLI returns 0 on success, 1 for an operational error, 2 for invalid command syntax and 130 on a keyboard interrupt outside a journaled batch. A successful inspection can include warnings, unavailable entries and collisions. Check the returned details.

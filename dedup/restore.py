@@ -21,16 +21,24 @@ def _evidence(path: Path, row: dict, movable: bool):
         yield tree
     else:
         with fs.lease(path, movable=movable) as stream:
-            if (path.stat().st_size != row["size"] or fs.identity(path) != row["identity"]
-                    or hashlib.file_digest(stream, "sha256").hexdigest() != row["digest"]):
+            if (
+                path.stat().st_size != row["size"]
+                or fs.identity(path) != row["identity"]
+                or hashlib.file_digest(stream, "sha256").hexdigest() != row["digest"]
+            ):
                 raise ValueError("Staged file differs from the journal.")
             yield None
 
 
 def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
     source = Path(row["source"])
-    result = {"id": row["id"], "action": row["action"], "phase": row["phase"],
-              "source": str(source), "status": "rejected"}
+    result = {
+        "id": row["id"],
+        "action": row["action"],
+        "phase": row["phase"],
+        "source": str(source),
+        "status": "rejected",
+    }
     try:
         if not source.is_absolute() or str(fs.checked(source, missing=True)) != str(source):
             raise ValueError("Expected a canonical absolute original path.")
@@ -39,8 +47,11 @@ def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
         backup = fs.checked(staged(source, row["id"]), missing=True)
         destination = fs.checked(alternate, missing=True) if alternate is not None else source
         result.update(staged=str(backup), destination=str(destination))
-        if (policy.blocked_by_exclusion(destination, state) or policy.blocked_by_exclusion(backup, state)
-                or (reserved(destination) and row["action"] != "drivefs")):
+        if (
+            policy.blocked_by_exclusion(destination, state)
+            or policy.blocked_by_exclusion(backup, state)
+            or (reserved(destination) and row["action"] != "drivefs")
+        ):
             raise ValueError("Reserved or excluded recovery path.")
         if alternate is not None and (row["action"] in DIRECTORY or policy.protected(str(destination))):
             raise ValueError("An alternate path must be an unprotected file location.")
@@ -53,8 +64,14 @@ def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
         with _evidence(backup, row, journal is not None) as tree:
             result["status"] = "ready"
             if journal:
-                with journal.operation("restore", backup, destination=destination, size=row["size"],
-                                       digest=row["digest"], identity=row["identity"]):
+                with journal.operation(
+                    "restore",
+                    backup,
+                    destination=destination,
+                    size=row["size"],
+                    digest=row["digest"],
+                    identity=row["identity"],
+                ):
                     mkdir(destination.parent)
                     if row["action"] == "drivefs":
                         from .drivefs import ensure_stopped
@@ -76,8 +93,11 @@ def restore(path: Path, state: Path, policy: Policy, *, ids=None, alternate=None
     path = fs.checked(path)
     if path.parent != state / "sessions" or path.suffix != ".jsonl":
         raise ValueError("Choose a journal in the active state's sessions directory.")
-    rows = [r for r in reversed(read(path)) if r["action"] in LOCAL
-            and (r["action"] != "hardlink" or r["phase"] == "intent")]
+    rows = [
+        r
+        for r in reversed(read(path))
+        if r["action"] in LOCAL and (r["action"] != "hardlink" or r["phase"] == "intent")
+    ]
     if ids is not None:
         if not ids or len(set(ids)) != len(ids) or not set(ids) <= {r["id"] for r in rows}:
             raise ValueError("Select unique operation IDs present in the recovery preview.")

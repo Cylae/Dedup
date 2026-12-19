@@ -3,10 +3,11 @@
 import os
 import re
 import stat
+from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import BinaryIO, Iterator
+from typing import BinaryIO
 
 if os.name == "nt":
     import winreg
@@ -21,15 +22,18 @@ else:
 
 
 _DOS_DEVICE = re.compile(
-    r"(?:con|conin\$|conout\$|aux|prn|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)", re.I,
+    r"(?:con|conin\$|conout\$|aux|prn|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)",
+    re.I,
 )
 
 
 def unsafe(st: os.stat_result) -> bool:
     """Accept ordinary files and directories, excluding Windows placeholders."""
-    return (not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))
-            or bool(getattr(st, "st_file_attributes", 0) & (0x400 | 0x1000 | 0x40000 | 0x400000))
-            or getattr(st, "st_reparse_tag", 0) & 0xFFFF0FFF == 0x9000001A)
+    return (
+        not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode))
+        or bool(getattr(st, "st_file_attributes", 0) & (0x400 | 0x1000 | 0x40000 | 0x400000))
+        or getattr(st, "st_reparse_tag", 0) & 0xFFFF0FFF == 0x9000001A
+    )
 
 
 def _configured_cloud_roots() -> set[Path]:
@@ -38,8 +42,17 @@ def _configured_cloud_roots() -> set[Path]:
         return roots
     for subkey, names in (
         (r"Software\Microsoft\OneDrive\Accounts", ("UserFolder",)),
-        (r"Software\Google\DriveFS", ("MountPoint", "MountPath", "DriveLetter",
-                                     "MountLocation", "DefaultMountPoint", "DefaultDriveLetter")),
+        (
+            r"Software\Google\DriveFS",
+            (
+                "MountPoint",
+                "MountPath",
+                "DriveLetter",
+                "MountLocation",
+                "DefaultMountPoint",
+                "DefaultDriveLetter",
+            ),
+        ),
     ):
         pending = [subkey]
         while pending:
@@ -66,16 +79,25 @@ def _cloud_prefixes(profile: str | None, *onedrive: str | None) -> tuple[str, ..
     roots = _configured_cloud_roots()
     roots.update(Path(value) for value in onedrive if value)
     if profile:
-        roots.update(Path(profile) / folder for folder in (
-            "Dropbox", "iCloudDrive", "iCloudPhotos", "Google Drive", "OneDrive",
-        ))
+        roots.update(
+            Path(profile) / folder
+            for folder in (
+                "Dropbox",
+                "iCloudDrive",
+                "iCloudPhotos",
+                "Google Drive",
+                "OneDrive",
+            )
+        )
     return tuple(os.path.normcase(str(root)).rstrip(os.sep) + os.sep for root in roots)
 
 
 def _cloud_check(path: Path) -> None:
     prefixes = _cloud_prefixes(
-        os.environ.get("USERPROFILE" if os.name == "nt" else "HOME"), os.environ.get("OneDrive"),
-        os.environ.get("OneDriveCommercial"), os.environ.get("OneDriveConsumer"),
+        os.environ.get("USERPROFILE" if os.name == "nt" else "HOME"),
+        os.environ.get("OneDrive"),
+        os.environ.get("OneDriveCommercial"),
+        os.environ.get("OneDriveConsumer"),
     )
     if (os.path.normcase(str(path)) + os.sep).startswith(prefixes):
         raise ValueError(f"Cloud sync location excluded: {path}")
@@ -96,8 +118,10 @@ def checked(path: str | Path, *, missing: bool = False) -> Path:
     if os.name == "nt":
         if requested.anchor and not re.fullmatch(r"[a-zA-Z]:\\", requested.anchor):
             raise ValueError(f"Expected a fully qualified drive or a relative path: {path}")
-        for part in (requested.parts[1:] if requested.anchor else requested.parts):
-            if part != ".." and (re.search(r'[<>:"|?*\x00-\x1f]|[. ]$', part) or _DOS_DEVICE.match(part)):
+        for part in requested.parts[1:] if requested.anchor else requested.parts:
+            if part != ".." and (
+                re.search(r'[<>:"|?*\x00-\x1f]|[. ]$', part) or _DOS_DEVICE.match(part)
+            ):
                 raise ValueError(f"Ambiguous Windows name: {part!r}")
     elif ".." in requested.parts:
         raise ValueError("Use a path without parent traversal.")
@@ -201,16 +225,27 @@ def linkable(a: Path, b: Path) -> bool:
     try:
         a, b = checked(a), checked(b)
         first, second = _info(a), _info(b)
-        if (first.st_dev != second.st_dev or first.st_ino == second.st_ino
-                or first.st_nlink >= 1023 or second.st_nlink != 1
-                or not _plain(a, first) or not _plain(b, second)):
+        if (
+            first.st_dev != second.st_dev
+            or first.st_ino == second.st_ino
+            or first.st_nlink >= 1023
+            or second.st_nlink != 1
+            or not _plain(a, first)
+            or not _plain(b, second)
+        ):
             return False
         if os.name == "nt":
-            return (a.drive.lower() == b.drive.lower() and win32.volume(a) == "NTFS"
-                    and not (first.st_file_attributes | second.st_file_attributes) & ~0xA0
-                    and win32.security(a) == win32.security(b))
-        return ((first.st_uid, first.st_gid, first.st_mode)
-                == (second.st_uid, second.st_gid, second.st_mode))
+            return (
+                a.drive.lower() == b.drive.lower()
+                and win32.volume(a) == "NTFS"
+                and not (first.st_file_attributes | second.st_file_attributes) & ~0xA0
+                and win32.security(a) == win32.security(b)
+            )
+        return (first.st_uid, first.st_gid, first.st_mode) == (
+            second.st_uid,
+            second.st_gid,
+            second.st_mode,
+        )
     except (OSError, ValueError):
         return False
 
@@ -270,8 +305,13 @@ def discard(path: Path) -> None:
         win32.discard(path)
         return
     for stream, (original, current) in getattr(_thread, "moves", {}).items():
-        if (path == current and original != current and plain(path) and path.stat().st_nlink == 1
-                and os.path.samestat(os.fstat(stream.fileno()), _info(path))):
+        if (
+            path == current
+            and original != current
+            and plain(path)
+            and path.stat().st_nlink == 1
+            and os.path.samestat(os.fstat(stream.fileno()), _info(path))
+        ):
             path.unlink()
             return
     raise ValueError(f"No matching single-link staged file lease for {path}")

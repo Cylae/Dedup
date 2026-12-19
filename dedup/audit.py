@@ -12,7 +12,6 @@ from pathlib import Path
 from .filesystem import checked
 from .storage import parse
 
-
 # Keep the command static. Paths supplied by the caller never enter PowerShell.
 _CIM = r"""
 $ErrorActionPreference = 'Stop'
@@ -52,8 +51,12 @@ ConvertTo-Json -InputObject $report -Depth 5 -Compress
 def _probe(program: Path, *args: str, timeout: float = 30) -> tuple[int, dict]:
     try:
         result = subprocess.run(
-            [str(program), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=timeout, check=False,
+            [str(program), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"{program.name} timed out.") from exc
@@ -87,7 +90,8 @@ def _hardware(warnings: list[str]) -> dict:
 def _smartctl() -> Path:
     folders = [
         Path(os.environ[key]) / "smartmontools/bin"
-        for key in ("ProgramFiles", "ProgramFiles(x86)") if key in os.environ
+        for key in ("ProgramFiles", "ProgramFiles(x86)")
+        if key in os.environ
     ]
     folders.extend(Path(item.strip('"')) for item in os.get_exec_path())
     for folder in folders:
@@ -104,6 +108,7 @@ def _smartctl() -> Path:
 
 def _metrics(data: dict) -> dict:
     """Keep the readings, leaving out serial numbers and command-line metadata."""
+
     def section(key):
         value = data.get(key, {})
         if not isinstance(value, dict):
@@ -153,9 +158,13 @@ def _smart(warnings: list[str]) -> dict:
             warnings.append("Skipped a malformed SMART device record.")
             continue
         name, kind = device.get("name"), device.get("type", "")
-        if (not isinstance(name, str) or not re.fullmatch(r"/dev/[\w.,+/-]+", name)
-                or ".." in name.split("/") or not isinstance(kind, str)
-                or (kind and not re.fullmatch(r"\w[\w.,+/-]*", kind))):
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"/dev/[\w.,+/-]+", name)
+            or ".." in name.split("/")
+            or not isinstance(kind, str)
+            or (kind and not re.fullmatch(r"\w[\w.,+/-]*", kind))
+        ):
             warnings.append("Skipped an unexpected SMART device name or type.")
             continue
         args = ["--all", "--json", "--nocheck", "standby"]
@@ -165,10 +174,15 @@ def _smart(warnings: list[str]) -> dict:
             exit_code, data = _probe(program, *args, name, timeout=min(30, remaining))
             if exit_code:
                 warnings.append(f"smartctl returned status {exit_code} for {name}.")
-            readings.append({
-                "device": name, "type": kind, "protocol": device.get("protocol"),
-                "exit_code": exit_code, **_metrics(data),
-            })
+            readings.append(
+                {
+                    "device": name,
+                    "type": kind,
+                    "protocol": device.get("protocol"),
+                    "exit_code": exit_code,
+                    **_metrics(data),
+                }
+            )
         except (OSError, ValueError) as exc:
             warnings.append(f"SMART query for {name} failed. {exc}")
     return {"scan_exit_code": code, "devices": readings}
@@ -186,10 +200,15 @@ def audit(paths: list[str], *, hardware: bool = False, smart: bool = False) -> d
             filesystem = None
             if os.name == "nt":
                 from .win32 import volume
+
                 filesystem = volume(path)
             volumes[key] = {
-                "paths": [], "device": device, "filesystem": filesystem,
-                "total_bytes": usage.total, "free_bytes": usage.free, "used_bytes": usage.used,
+                "paths": [],
+                "device": device,
+                "filesystem": filesystem,
+                "total_bytes": usage.total,
+                "free_bytes": usage.free,
+                "used_bytes": usage.used,
             }
         if str(path) not in volumes[key]["paths"]:
             volumes[key]["paths"].append(str(path))
@@ -198,7 +217,9 @@ def audit(paths: list[str], *, hardware: bool = False, smart: bool = False) -> d
         "captured_utc": datetime.now(UTC).isoformat(),
         "platform": sys.platform,
         "volumes": list(volumes.values()),
-        "hardware": None, "smart": None, "warnings": [],
+        "hardware": None,
+        "smart": None,
+        "warnings": [],
     }
     for name, requested, probe in (("hardware", hardware, _hardware), ("smart", smart, _smart)):
         if requested:

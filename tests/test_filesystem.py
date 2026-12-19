@@ -14,7 +14,6 @@ from unittest.mock import patch
 
 from dedup import filesystem as fs
 
-
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
 
@@ -35,8 +34,19 @@ class FileSystem(unittest.TestCase):
     def test_rejects_ambiguous_paths(self):
         values = ["", "   ", None, "one\0two", "//server/share", r"\\server\share"]
         if WINDOWS:
-            values += [r"C:implicit", r"\\?\C:\anything", r"\\.\C:", r"\relative", "NUL.txt",
-                       "COM¹.log", "bad.", "file ", "file:stream", "CONOUT$", "one*two"]
+            values += [
+                r"C:implicit",
+                r"\\?\C:\anything",
+                r"\\.\C:",
+                r"\relative",
+                "NUL.txt",
+                "COM¹.log",
+                "bad.",
+                "file ",
+                "file:stream",
+                "CONOUT$",
+                "one*two",
+            ]
         for value in values:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 fs.checked(value, missing=True)
@@ -74,6 +84,7 @@ class FileSystem(unittest.TestCase):
         link = self.root / "alias"
         if WINDOWS:
             import _winapi
+
             _winapi.CreateJunction(str(original), str(link))
             self.addCleanup(link.rmdir)
         else:
@@ -225,18 +236,33 @@ except OSError:
     def test_changed_access_rules_block_hardlinking(self):
         # Preserve all entries but protect the DACL from further inheritance.
         from dedup import win32
+
         self.assertTrue(fs.linkable(self.a, self.b))
         descriptor = win32.security(self.a)
         acl = ctypes.c_void_p()
         present, defaulted = ctypes.c_uint32(), ctypes.c_uint32()
         security = ctypes.windll.advapi32
-        self.assertTrue(security.GetSecurityDescriptorDacl(
-            descriptor, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted),
-        ))
+        self.assertTrue(
+            security.GetSecurityDescriptorDacl(
+                descriptor,
+                ctypes.byref(present),
+                ctypes.byref(acl),
+                ctypes.byref(defaulted),
+            )
+        )
         self.assertTrue(present.value and acl.value)
-        self.assertEqual(0, security.SetNamedSecurityInfoW(
-            str(self.a), 1, 0x80000004, None, None, acl, None,
-        ))
+        self.assertEqual(
+            0,
+            security.SetNamedSecurityInfoW(
+                str(self.a),
+                1,
+                0x80000004,
+                None,
+                None,
+                acl,
+                None,
+            ),
+        )
         self.assertFalse(fs.linkable(self.a, self.b))
 
     @unittest.skipUnless(WINDOWS, "Windows aliases")

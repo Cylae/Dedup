@@ -1,0 +1,310 @@
+"""Live operations on disposable data, interrupted journals and adversarial state changes."""
+
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from dedup import execute, journal, plan, trees
+from dedup.scan import Scanner
+from dedup.storage import Policy, encode, locked
+from tests.support import Sandbox
+
+
+class Execution(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.a = self.write("original")
+        self.b = self.write("copy")
+        self.policy = Policy(0, protect=(str(self.a),))
+
+    def rows(self):
+        scan = Scanner(self.state, self.policy).run([self.files])
+        return plan.actions(scan.groups, "quarantine")
+
+    def test_batch_conflict_prevents_any_mutation(self):
+        self.write("another")
+        first, second = self.rows()
+        for bad in (first, replace(second, survivor=first.target)):
+            with self.assertRaises(ValueError):
+                execute.apply([first, bad], self.state, self.policy, None, allow_peers=False)
+        self.assertFalse(self.state.exists())
+        self.assertTrue(self.b.exists())
+
+    def test_tampered_plan_cannot_be_authorized_by_changing_its_approval(self):
+        data = self.preview()
+        data["plan"]["actions"][0]["target"]["path"] = str(self.root / "other")
+        Path(data["file"]).write_bytes(encode(data["plan"]))
+        data["approval"] = plan.approval(data["plan"])
+        self.assertIn("changed", self.commit_plan(data, error=True))
+        self.assertFalse((self.state / "sessions").exists())
+        self.assertTrue(self.b.exists())
+
+    def test_replan_checks_new_protections_and_extra_targets(self):
+        data = self.preview("--protect", self.a)
+        extra = self.write("a third")
+        self.commit_plan(data, error=True)
+        extra.unlink()
+        self.cli("configure", "--protect", self.b, "--execute", "SAVE")
+        self.commit_plan(data, error=True)
+        self.assertFalse((self.state / "sessions").exists())
+        self.assertTrue(self.a.exists() and self.b.exists())
+
+    def test_fresh_verification_does_not_trust_matching_times(self):
+        rows = self.rows()
+        stamp = self.a.stat()
+        self.a.write_bytes(b"DIFFERENT")
+        os.utime(self.a, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with self.assertRaisesRegex(RuntimeError, "Content changed"):
+            execute.apply(rows, self.state, self.policy, None, allow_peers=False)
+        self.assertEqual(self.b.read_bytes(), b"duplicate")
+
+    def test_new_hardlink_blocks_a_reviewed_target(self):
+        rows = self.rows()
+        (self.files / "extra").hardlink_to(self.b)
+        with self.assertRaisesRegex(RuntimeError, "names changed"):
+            execute.apply(rows, self.state, self.policy, None, allow_peers=False)
+        self.assertTrue(self.b.exists())
+
+    def test_capture_multiple_hardlink_names_and_restore_each(self):
+        alias = self.files / "also"
+        alias.hardlink_to(self.b)
+        self.assertFalse(self.preview("--protect", self.a)["plan"]["actions"])
+        data = self.preview("--protect", self.a, "--allow-peers", name="peers.json")
+        self.assertEqual(len(data["plan"]["actions"]), 1)
+        result = self.commit_plan(data)
+        self.assertFalse(alias.exists() or self.b.exists())
+        rows = self.cli("restore", result["journal"], "--execute", "RESTORE")["items"]
+        self.assertEqual([r["status"] for r in rows], ["restored", "restored"])
+        self.assertTrue(alias.samefile(self.b))
+        self.assertFalse(alias.samefile(self.a))
+
+    def test_hardlink_swap_shared_data_and_no_restore_for_committed_links(self):
+        third = self.write("third")
+        data = self.preview("--strategy", "hardlink")
+        result = self.commit_plan(data)
+        self.assertEqual(result["completed"], 2)
+        self.assertTrue(self.a.samefile(self.b) and self.b.samefile(third))
+        self.assertEqual(self.b.stat().st_nlink, 3)
+        self.assertFalse(self.cli("restore", result["journal"])["items"])
+
+    def test_protected_canonical_blocks_linking(self):
+        data = self.preview("--strategy", "smart-quarantine", "--protect", self.a)
+        self.assertEqual(data["plan"]["actions"][0]["action"], "quarantine")
+
+    def test_failed_link_creation_rolls_the_original_back(self):
+        data = self.preview("--strategy", "hardlink")
+        original_ids = (self.a.stat().st_ino, self.b.stat().st_ino)
+        with patch("dedup.execute.os.link", side_effect=OSError("injected")):
+            self.assertIn("injected", self.commit_plan(data, error=True))
+        self.assertEqual((self.a.stat().st_ino, self.b.stat().st_ino), original_ids)
+
+    def test_backup_survives_collision_during_link_creation(self):
+        data = self.preview("--strategy", "hardlink")
+
+        def collision(survivor, target):
+            target.write_bytes(b"another writer")
+            raise FileExistsError("race")
+
+        with patch("dedup.execute.os.link", side_effect=collision):
+            self.commit_plan(data, error=True)
+        (path,) = self.cli("sessions")["journals"]
+        (row,) = self.cli("restore", path)["items"]
+        self.assertEqual(row["status"], "collision")
+        alternate = self.root / "rescued"
+        self.cli("restore", path, "--id", row["id"], "--to", alternate, "--execute", "RESTORE")
+        self.assertEqual(Path(row["source"]).read_bytes(), b"another writer")
+        self.assertEqual(alternate.read_bytes(), b"duplicate")
+
+    def test_multirow_partial_failure_includes_recovery_path(self):
+        self.write("third")
+        data = self.preview("--protect", self.a)
+        original = execute.fs.rename
+        count = 0
+
+        def fail_second(source, destination):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError("second failed")
+            original(source, destination)
+
+        with patch("dedup.execute.fs.rename", side_effect=fail_second):
+            message = self.commit_plan(data, error=True)
+        (path,) = self.cli("sessions")["journals"]
+        self.assertIn(path, message)
+        rows = self.cli("restore", path)["items"]
+        self.assertEqual({r["status"] for r in rows}, {"ready", "unavailable"})
+        self.cli("restore", path, "--execute", "RESTORE")
+        self.assertEqual(sum(f.is_file() for f in self.files.iterdir()), 3)
+
+    def test_failed_intent_write_never_moves_data(self):
+        data = self.preview("--protect", self.a)
+        with patch.object(journal.Journal, "_write", side_effect=OSError("disk full")):
+            self.assertIn("disk full", self.commit_plan(data, error=True))
+        self.assertTrue(self.b.is_file())
+
+
+class Recovery(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.a = self.write("a")
+        self.b = self.write("b")
+        result = self.commit_plan(self.preview("--protect", self.a))
+        self.log = Path(result["journal"])
+        (self.row,) = self.cli("restore", self.log)["items"]
+        self.backup = Path(self.row["staged"])
+
+    def test_crash_between_rename_and_acknowledgement(self):
+        first, _ = self.log.read_bytes().splitlines()
+        self.log.write_bytes(first + b"\n" + b"\xff" * 100000)
+        (row,) = self.cli("restore", self.log, "--execute", "RESTORE")["items"]
+        self.assertEqual((row["phase"], row["status"]), ("intent", "restored"))
+        self.assertEqual(self.a.read_bytes(), self.b.read_bytes())
+
+    def test_corrupt_or_contradictory_record_blocks_every_restore(self):
+        original = self.log.read_bytes()
+        first, last = original.splitlines(keepends=True)
+        forged = json.loads(first)
+        forged["source"] = str(self.root / "other")
+        for data in [
+            original + b"bad\n",
+            first + first,
+            last,
+            original + last,
+            encode(forged) + b"\n" + last,
+        ]:
+            self.log.write_bytes(data)
+            self.cli("restore", self.log, "--execute", "RESTORE", error=True)
+            self.assertTrue(self.backup.exists())
+
+    def test_hardlinked_journals_are_rejected(self):
+        alias = self.root / "unrelated"
+        alias.hardlink_to(self.log)
+        before = alias.read_bytes()
+        self.cli("restore", self.log, "--execute", "RESTORE", error=True)
+        self.assertEqual(alias.read_bytes(), before)
+
+    def test_unknown_or_repeated_ids_are_rejected_before_restore(self):
+        for other in (self.row["id"], "unknown", ""):
+            self.cli(
+                "restore",
+                self.log,
+                "--id",
+                self.row["id"],
+                "--id",
+                other,
+                "--execute",
+                "RESTORE",
+                error=True,
+            )
+            self.assertFalse(self.b.exists())
+
+    def test_verified_alternate_restore_preserves_occupant(self):
+        self.b.write_bytes(b"someone else")
+        self.assertEqual(self.cli("restore", self.log)["items"][0]["status"], "collision")
+        alternate = self.root / "new folder" / "alternate"
+        self.cli("restore", self.log, "--to", alternate, error=True)
+        self.cli(
+            "restore",
+            self.log,
+            "--id",
+            self.row["id"],
+            "--to",
+            self.state / "other",
+            "--execute",
+            "RESTORE",
+            error=True,
+        )
+        self.cli("restore", self.log, "--id", self.row["id"], "--to", alternate, "--execute", "RESTORE")
+        self.assertEqual(self.b.read_bytes(), b"someone else")
+        self.assertEqual(alternate.read_bytes(), b"duplicate")
+        self.assertEqual(self.cli("restore", self.log)["items"][0]["status"], "unavailable")
+
+    def test_tampered_entry_never_moves(self):
+        self.backup.write_bytes(b"DIFFERENT")
+        result = self.cli("restore", self.log)
+        self.assertEqual(result["items"][0]["status"], "rejected")
+        self.cli("restore", self.log, "--id", self.row["id"], "--execute", "RESTORE", error=True)
+        self.assertFalse(self.b.exists())
+
+    def test_only_empty_vault_permits_migration(self):
+        self.cli("migrate", self.files, self.root / "new", error=True)
+        self.cli("restore", self.log, "--execute", "RESTORE")
+        self.cli("migrate", self.files, self.root / "new")
+
+
+class Directories(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.source = self.write("nested/child")
+        (self.files / "empty").mkdir()
+        self.dest = self.root / "new folder" / "copy"
+
+    def test_live_migration_preserves_empty_dirs_and_is_reversible(self):
+        info = self.cli("migrate", self.files, self.dest)
+        self.assertTrue(info["dry_run"])
+        self.assertFalse(self.dest.exists() or self.state.exists())
+        result = self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE")
+        self.assertTrue((self.dest / "empty").is_dir())
+        self.assertFalse(self.files.exists())
+        self.assertEqual(trees.measure(self.dest).digest, result["sha256"])
+        self.cli("restore", result["journal"], "--execute", "RESTORE")
+        self.assertTrue(self.source.exists())
+        self.assertFalse((self.dest / "nested/child").samefile(self.source))
+
+    def test_verification_failure_leaves_source(self):
+        copy = trees.shutil.copystat
+
+        def corrupt(src, dst, **kwargs):
+            copy(src, dst, **kwargs)
+            dst.write_bytes(b"DIFFERENT")
+
+        with patch.object(trees.shutil, "copystat", side_effect=corrupt):
+            self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE", error=True)
+        self.assertEqual(self.source.read_bytes(), b"duplicate")
+
+    def test_refuses_overlap_protected_contents_and_existing_destinations(self):
+        self.cli("migrate", self.files, self.files / "nested/other", error=True)
+        self.cli("migrate", self.files, self.root, error=True)
+        self.cli("configure", "--protect", self.source, "--execute", "SAVE")
+        self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE", error=True)
+        self.assertFalse(self.dest.exists())
+
+    def test_hardlink_peer_makes_plain_copy_ineligible(self):
+        (self.root / "other").hardlink_to(self.source)
+        self.cli("migrate", self.files, self.dest, error=True)
+
+    def test_reserved_staging_directory_is_checked_before_copy(self):
+        self.cli("configure", "--exclude", self.root / ".dedup-quarantine", "--execute", "SAVE")
+        self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE", error=True)
+        self.assertFalse(self.dest.exists())
+
+    def test_cache_explicit_diagnostics_never_authorize_purge(self):
+        file = self.write("123/content_cache/log")
+        status = self.cli("drivefs", "--root", self.files)
+        self.assertEqual(status["caches"][0]["bytes"], 9)
+        self.cli("drivefs", "--root", self.files, "--execute", "PURGE", error=True)
+        self.assertTrue(file.exists())
+
+    def test_cache_quarantine_and_recovery_with_simulated_client(self):
+        file = self.write("123/content_cache/live")
+        with (
+            patch("dedup.drivefs.discover", return_value=[file.parent]),
+            patch("dedup.drivefs.ensure_stopped") as stopped,
+        ):
+            stopped.side_effect = ValueError("running")
+            self.cli("drivefs", "--execute", "PURGE", error=True)
+            self.assertTrue(file.exists())
+            stopped.side_effect = None
+            result = self.cli("drivefs", "--execute", "PURGE")
+            self.assertFalse(file.exists())
+            self.cli("restore", result["journal"], "--execute", "RESTORE")
+            self.assertTrue(file.exists())
+            self.assertGreaterEqual(stopped.call_count, 4)
+
+    def test_competing_writer_cannot_change_configuration(self):
+        with locked(self.state):
+            self.cli("configure", "--keep", "drive", "--execute", "SAVE", error=True)
+        self.assertFalse((self.state / "settings.json").exists())

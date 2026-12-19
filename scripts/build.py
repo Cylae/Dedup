@@ -9,13 +9,13 @@ ROOT = Path(__file__).absolute().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
-from dedup import filesystem as fs
-from dedup.storage import publish, single
-
 LAUNCHER = b"from dedup.__main__ import main\nraise SystemExit(main())\n"
 
 
 def build(destination: Path) -> Path:
+    from dedup import filesystem as fs
+    from dedup.storage import publish, single
+
     root = fs.checked(ROOT)
     output = fs.checked(destination, missing=True)
     if output.suffix.lower() != ".pyz" or not output.is_relative_to(root):

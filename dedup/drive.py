@@ -15,13 +15,10 @@ from typing import TextIO
 from .filesystem import checked
 from .model import Entry
 
-
-_HASHES = ("--hash-type", "sha256", "--hash-type", "md5")
+_HASHES = ("--hash", "--hash-type", "SHA-256", "--hash-type", "MD5")
 _OPTIONS = ("--drive-skip-shortcuts=true", "--drive-skip-gdocs=true", "--drive-trashed-only=false")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
-_TIME = re.compile(
-    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
-)
+_TIME = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -153,15 +150,31 @@ class Drive:
     def _run(self, *args: str) -> Iterator[TextIO]:
         # Prevent ambient filters or logging options from changing which files
         # appear in the uniqueness check or redirecting a response to disk.
-        env = {k: v for k, v in os.environ.items()
-               if not k.upper().startswith("RCLONE_") or k.upper().startswith("RCLONE_CONFIG")}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.upper().startswith("RCLONE_") or k.upper().startswith("RCLONE_CONFIG")
+        }
         attempts = "1" if args[0] == "deletefile" else "3"
-        command = [*_command(self.exclude), *args, "--rc=false", "--tpslimit=8",
-                   "--retries", attempts, "--low-level-retries", attempts]
+        command = [
+            *_command(self.exclude),
+            *args,
+            "--rc=false",
+            "--tpslimit=8",
+            "--retries",
+            attempts,
+            "--low-level-retries",
+            attempts,
+        ]
         timeout = self.timeout if "--recursive" in args else min(self.timeout, 120)
         with subprocess.Popen(
-            command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, encoding="utf-8", errors="strict",
+            command,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="strict",
         ) as process:
             expired = threading.Event()
 
@@ -191,9 +204,12 @@ class Drive:
             remotes = json.load(stream, object_pairs_hook=_unique)
         if not isinstance(remotes, list) or not all(isinstance(r, dict) for r in remotes):
             raise ValueError("Invalid rclone remote list.")
-        matches = [r for r in remotes if r.get("name") == name or (
-            r.get("source") == "environment" and str(r.get("name")).casefold() == name.casefold()
-        )]
+        matches = [
+            r
+            for r in remotes
+            if r.get("name") == name
+            or (r.get("source") == "environment" and str(r.get("name")).casefold() == name.casefold())
+        ]
         if len(matches) != 1 or matches[0].get("type") != "drive":
             raise ValueError(f"{name} must identify one direct Google Drive backend.")
 
@@ -214,7 +230,12 @@ class Drive:
             relative = row.get("Path")
             if isinstance(row.get("ID"), str):
                 ids[row["ID"]] += 1
-            if not isinstance(relative, str) or not relative or relative.startswith("/") or "\\" in relative:
+            if (
+                not isinstance(relative, str)
+                or not relative
+                or relative.startswith("/")
+                or "\\" in relative
+            ):
                 continue
             path = prefix + relative
             names[path] += 1
@@ -248,15 +269,25 @@ class Drive:
             actual = _entry(path, found[0])
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"Incomplete Drive metadata for {path}.") from exc
-        if (actual.identity != entry.identity or actual.size != entry.size
-                or actual.mtime_ns != entry.mtime_ns or actual.sha256 != entry.sha256
-                or actual.md5 != entry.md5):
+        if (
+            actual.identity != entry.identity
+            or actual.size != entry.size
+            or actual.mtime_ns != entry.mtime_ns
+            or actual.sha256 != entry.sha256
+            or actual.md5 != entry.md5
+        ):
             raise ValueError(f"Drive file changed since the scan: {path}")
 
     def trash(self, entry: Entry) -> None:
         if entry.protected:
             raise ValueError("Cannot trash a protected Drive file.")
         self.verify(entry)
-        with self._run("deletefile", _connection(entry.path), *_OPTIONS,
-                       "--drive-use-trash=true", "--backup-dir=", "--suffix=") as stream:
+        with self._run(
+            "deletefile",
+            _connection(entry.path),
+            *_OPTIONS,
+            "--drive-use-trash=true",
+            "--backup-dir=",
+            "--suffix=",
+        ) as stream:
             stream.read()

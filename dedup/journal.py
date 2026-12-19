@@ -40,7 +40,9 @@ class Journal:
     def __exit__(self, kind, error, tb):
         self.stream.close()
         if kind and issubclass(kind, (OSError, ValueError, RuntimeError, KeyboardInterrupt)):
-            raise RuntimeError(f"Batch stopped. Inspect {self.path}. {error or 'Interrupted.'}") from error
+            raise RuntimeError(
+                f"Batch stopped. Inspect {self.path}. {error or 'Interrupted.'}"
+            ) from error
 
     def _write(self, record):
         if os.fstat(self.stream.fileno()).st_nlink != 1:
@@ -53,8 +55,17 @@ class Journal:
     @contextmanager
     def operation(self, action, source, *, identity, size, digest, destination="", operation=None):
         op = operation or new_id()
-        intent = {"v": 1, "id": op, "phase": "intent", "action": action, "source": str(source),
-                  "identity": identity, "size": size, "digest": digest, "destination": str(destination)}
+        intent = {
+            "v": 1,
+            "id": op,
+            "phase": "intent",
+            "action": action,
+            "source": str(source),
+            "identity": identity,
+            "size": size,
+            "digest": digest,
+            "destination": str(destination),
+        }
         proof = _proof(intent)
         self._write({**intent, "proof": proof})
         yield op
@@ -70,26 +81,45 @@ def read(path: Path) -> list[dict]:
             if not line.endswith(b"\n"):
                 break
             row = parse(line)
-            if (not isinstance(row, dict) or type(row.get("v")) is not int or row["v"] != 1
-                    or not isinstance(row.get("id"), str) or not re.fullmatch("[a-f0-9]{32}", row["id"])
-                    or row["id"] == "0" * 32):
+            if (
+                not isinstance(row, dict)
+                or type(row.get("v")) is not int
+                or row["v"] != 1
+                or not isinstance(row.get("id"), str)
+                or not re.fullmatch("[a-f0-9]{32}", row["id"])
+                or row["id"] == "0" * 32
+            ):
                 raise ValueError("Invalid journal version or operation ID.")
             op = row["id"]
             if row.get("phase") == "done":
-                if op != pending or row != {"v": 1, "id": op, "phase": "done", "proof": records[op]["proof"]}:
+                if op != pending or row != {
+                    "v": 1,
+                    "id": op,
+                    "phase": "done",
+                    "proof": records[op]["proof"],
+                }:
                     raise ValueError("Journal outcome has no matching intent.")
                 records[op]["phase"] = "done"
                 pending = None
                 continue
             proof = row.pop("proof", None)
-            if (pending or op in records or row.get("phase") != "intent" or proof != _proof(row)
-                    or set(row) != {"v", "id", "phase", "action", "source", "destination",
-                                    "identity", "size", "digest"}
-                    or type(row["size"]) is not int or row["size"] < 0
-                    or not all(isinstance(row[k], str) for k in ("action", "source", "destination",
-                                                                "identity", "digest"))
-                    or row["action"] not in LOCAL | {"trash", "restore"}
-                    or not row["source"] or not row["identity"]):
+            if (
+                pending
+                or op in records
+                or row.get("phase") != "intent"
+                or proof != _proof(row)
+                or set(row)
+                != {"v", "id", "phase", "action", "source", "destination", "identity", "size", "digest"}
+                or type(row["size"]) is not int
+                or row["size"] < 0
+                or not all(
+                    isinstance(row[k], str)
+                    for k in ("action", "source", "destination", "identity", "digest")
+                )
+                or row["action"] not in LOCAL | {"trash", "restore"}
+                or not row["source"]
+                or not row["identity"]
+            ):
                 raise ValueError("Invalid or conflicting journal intent.")
             records[op] = {**row, "proof": proof}
             pending = op

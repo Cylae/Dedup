@@ -20,10 +20,25 @@ class Tree:
 
 
 def _guard(path: Path, state: Path, policy: Policy, *, cache=False):
-    if (not path.name or overlap(path, state) or (not cache and reserved(path))
-            or any(p.casefold() in {VAULT, "_dedupmaster_quarantine"} for p in path.parts)
-            or any(overlap(path, Path(p)) for p in (*policy.exclude, *policy.protect) if not remote(p))):
+    if (
+        not path.name
+        or overlap(path, state)
+        or (not cache and reserved(path))
+        or any(p.casefold() in {VAULT, "_dedupmaster_quarantine"} for p in path.parts)
+        or any(overlap(path, Path(p)) for p in (*policy.exclude, *policy.protect) if not remote(p))
+    ):
         raise ValueError(f"Protected, excluded or reserved directory: {path}")
+
+
+def _check_quarantine(source: Path, state: Path, policy: Policy):
+    vault = fs.checked(source.parent / VAULT, missing=True)
+    if (
+        overlap(vault, state)
+        or policy.protected(str(vault))
+        or policy.blocked_by_exclusion(vault, state)
+        or (vault.exists() and not vault.is_dir())
+    ):
+        raise ValueError(f"Unavailable quarantine directory: {vault}")
 
 
 def _walk(root: Path):
@@ -35,8 +50,12 @@ def _walk(root: Path):
         with os.scandir(directory) as children:
             for child in sorted(children, key=lambda c: c.name):
                 path = fs.checked(child.path)
-                if (path.name.casefold() in {VAULT, "_dedupmaster_quarantine", "$recycle.bin", ".dedup"}
-                        or ".dedup_bak_" in path.name.casefold()):
+                if path.name.casefold() == VAULT and path.is_dir() and not any(path.iterdir()):
+                    continue
+                if (
+                    path.name.casefold() in {VAULT, "_dedupmaster_quarantine", "$recycle.bin", ".dedup"}
+                    or ".dedup_bak_" in path.name.casefold()
+                ):
                     raise ValueError(f"Recovery data inside source tree: {path}")
                 if path.is_dir():
                     todo.append(path)
@@ -101,24 +120,40 @@ def migrate(source: Path, destination: Path, state: Path, policy: Policy, *, exe
         _guard(path, state, policy)
     if not source.is_dir() or destination.exists() or overlap(source, destination):
         raise ValueError("Choose a source directory and an entirely new, separate destination.")
+    _check_quarantine(source, state, policy)
     tree = measure(source)
     parent = next(p for p in destination.parents if p.exists())
     if shutil.disk_usage(parent).free < tree.size + 100 * 1024**2:
         raise ValueError("Destination requires the source size plus 100 MiB free.")
-    result = {"source": str(source), "destination": str(destination), "files": tree.files,
-              "bytes": tree.size, "sha256": tree.digest, "dry_run": not execute}
+    result = {
+        "source": str(source),
+        "destination": str(destination),
+        "files": tree.files,
+        "bytes": tree.size,
+        "sha256": tree.digest,
+        "dry_run": not execute,
+    }
     if execute:
         with Journal(state) as journal:
-            with journal.operation("migrate", source, identity=tree.identity, size=tree.size,
-                                   digest=tree.digest, destination=destination) as op:
+            with journal.operation(
+                "migrate",
+                source,
+                identity=tree.identity,
+                size=tree.size,
+                digest=tree.digest,
+                destination=destination,
+            ) as op:
                 mkdir(destination.parent)
                 destination.mkdir()
                 destination_key = fs.identity(destination)
                 if measure(source, copy_to=destination) != tree:
                     raise ValueError("Source changed while copying.")
                 copy = measure(destination)
-                if (copy.identity != destination_key or copy.identity == tree.identity
-                        or copy.digest != tree.digest):
+                if (
+                    copy.identity != destination_key
+                    or copy.identity == tree.identity
+                    or copy.digest != tree.digest
+                ):
                     raise ValueError("Destination verification failed. The source has been retained.")
                 _stage(source, staged(source, op), tree)
         result["journal"] = str(journal.path)
@@ -134,15 +169,22 @@ def drive_caches(root, state: Path, policy: Policy, *, execute=False):
     result = {"dry_run": not execute, "caches": [], "journal": None}
     for path in paths:
         _guard(path, state, policy, cache=True)
-        sizes = [p.stat().st_size for p in _walk(path) if p.is_file()]
-        result["caches"].append({"path": str(path), "files": len(sizes), "bytes": sum(sizes)})
+        if execute:
+            _check_quarantine(path, state, policy)
+        count = size = 0
+        for item in _walk(path):
+            if item.is_file():
+                count += 1
+                size += item.stat().st_size
+        result["caches"].append({"path": str(path), "files": count, "bytes": size})
     if paths and execute:
         drivefs.ensure_stopped()
         with Journal(state) as journal:
             for path in paths:
                 tree = measure(path)
-                with journal.operation("drivefs", path, identity=tree.identity, size=tree.size,
-                                       digest=tree.digest) as op:
+                with journal.operation(
+                    "drivefs", path, identity=tree.identity, size=tree.size, digest=tree.digest
+                ) as op:
                     drivefs.ensure_stopped()
                     _stage(path, staged(path, op), tree)
         result["journal"] = str(journal.path)
