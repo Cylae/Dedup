@@ -1,6 +1,6 @@
 # Windows validation report
 
-This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 147 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 153 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
 
 ## Findings and regression coverage
 
@@ -15,7 +15,20 @@ This audit covers the Python 4.0 implementation on Windows with NTFS and Python 
 | Recovery | Terminate child processes at journal intent, quarantine rename, commit, hardlink staging, verified replacement, migration and restore. Inspect the resulting files and journal before recovery. |
 | Integration | Exercise the Windows launcher with browser opening disabled, the explorer with a Node.js DOM fixture, and rclone 1.76.1 with a local configuration. Verify that the local backend is refused for Google Drive operations. |
 
-## Local scan measurements
+## Scan speed comparison
+
+The table shows median scanner times over three runs per version on the same local NVMe files. Each run used a fresh Python process, automatic worker selection, a zero minimum size and no digest cache. The Windows filesystem cache remained enabled. The baseline was [e812a7a](https://github.com/Cylae/Dedup/commit/e812a7a). All serialized scan results matched the baseline, including group membership, order, paths, digests, warnings and counters. No files were skipped.
+
+| Workload | Groups | Baseline | Optimized | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| 101,000 sparse files, mostly unique sizes | 101 | 5.712 s | 0.736 s | 7.76× |
+| 1,800 files of 64 bytes | 450 | 3.247 s | 0.956 s | 3.40× |
+| 420 files of 128 KiB + 64 bytes with identical sampled ends | 105 | 1.193 s | 0.645 s | 1.85× |
+| 48 files of 4 MiB | 12 | 0.177 s | 0.133 s | 1.33× |
+
+The first workload uses the scale benchmark generator. The other three use one directory per workload. Files contain a four-byte little-endian index modulo three quarters of the file count, padded with zeros to the indicated size. The sample workload puts the index immediately after the first 64 KiB. Test data creation, serialization and cleanup are outside the timer. These results depend on hardware and file layout.
+
+## Earlier scale measurements at e812a7a
 
 | Indexed files | Wall time | Peak working set | Full hashes | Duplicate groups | Skipped |
 | ---: | ---: | ---: | ---: | ---: | ---: |

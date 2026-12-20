@@ -4,7 +4,7 @@ import os
 import re
 import stat
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO
@@ -103,7 +103,7 @@ def _cloud_check(path: Path) -> None:
         raise ValueError(f"Cloud sync location excluded: {path}")
 
 
-def checked(path: str | Path, *, missing: bool = False) -> Path:
+def checked(path: str | Path, *, missing: bool = False, pinned=None) -> Path:
     """Validate every existing component before descending into it.
 
     A missing suffix is accepted only for intended outputs. Windows enumeration
@@ -135,6 +135,10 @@ def checked(path: str | Path, *, missing: bool = False) -> Path:
         win32.volume(full)
     current = Path(full.anchor)
     parts = full.parts[1:]
+    if pinned is not None:
+        pinned.check(full)
+        current = full.parent
+        parts = (full.name,)
     for i, name in enumerate(parts):
         candidate = current / name
         try:
@@ -260,13 +264,34 @@ def linkable(a: Path, b: Path) -> bool:
 
 
 @contextmanager
-def lease(path: Path, *, movable: bool = False) -> Iterator[BinaryIO]:
+def scan_parents(names):
+    """Reuse a canonical Windows directory only while its entire ancestry is held."""
+    with ExitStack() as stack:
+        pinned = None
+        if os.name == "nt" and len(names) >= 4:
+            path = Path(names[0])
+            parent = str(path.parent)
+            if all(os.path.dirname(name) == parent for name in names):
+                try:
+                    if str(checked(path.parent)) == parent:
+                        candidate = stack.enter_context(win32.pin(path))
+                        if str(checked(path.parent)) == parent:
+                            candidate.check(path)
+                            pinned = candidate
+                except (OSError, ValueError):
+                    # Preserve per-file diagnostics when a directory cannot be held.
+                    stack.close()
+        yield pinned
+
+
+@contextmanager
+def lease(path: Path, *, movable: bool = False, pinned=None) -> Iterator[BinaryIO]:
     """Deny concurrent writes on Windows. POSIX locks are advisory."""
-    path = checked(path)
+    path = checked(path, pinned=pinned)
     if not stat.S_ISREG(_info(path).st_mode):
         raise ValueError(f"Expected an ordinary file: {path}")
     if os.name == "nt":
-        with win32.reader(path, movable=movable) as stream:
+        with win32.reader(path, movable=movable, pinned=pinned) as stream:
             yield stream
         return
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:

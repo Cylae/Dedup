@@ -102,8 +102,7 @@ def _error(path: Path) -> OSError:
     return err
 
 
-def volume(path: Path) -> str:
-    """Accept drive letters backed by actual local disks. Reject SUBST and network mappings."""
+def device(path: Path) -> str:
     target = c.create_unicode_buffer(32768)
     if not _device(path.drive, target, len(target)):
         raise _error(path)
@@ -111,6 +110,12 @@ def volume(path: Path) -> str:
         path.anchor
     ) not in (2, 3):
         raise ValueError(f"Expected a directly attached volume: {path.drive}")
+    return target.value
+
+
+def volume(path: Path) -> str:
+    """Accept drive letters backed by actual local disks. Reject SUBST and network mappings."""
+    device(path)
     label, fs = c.create_unicode_buffer(261), c.create_unicode_buffer(261)
     if not _volume(path.anchor, label, len(label), None, None, None, fs, len(fs)):
         raise _error(path)
@@ -211,6 +216,7 @@ def change_ns(path: Path) -> int:
 def _parents(path: Path):
     """Hold each ancestor without FILE_SHARE_DELETE while a name is in use."""
     with ExitStack() as stack:
+        handles = []
         for parent in reversed(path.parents):
             if not parent.name:
                 continue
@@ -228,7 +234,35 @@ def _parents(path: Path):
             stack.callback(_close, handle)
             if _basic(handle, parent).attributes & (UNSAFE | _DIRECTORY) != _DIRECTORY:
                 raise ValueError(f"Unsafe directory: {parent}")
-        yield
+            handles.append((parent, handle))
+        yield handles
+
+
+class PinnedParents:
+    """A short-lived set of directory handles owned by one scan worker."""
+
+    def __init__(self, path, handles, disk):
+        self.parent = str(path.parent)
+        self.handles = handles
+        self.disk = disk
+
+    def check(self, path):
+        if self.handles is None or self.parent != str(path.parent) or device(path) != self.disk:
+            raise ValueError(f"Directory or device changed: {path}")
+        for parent, handle in self.handles:
+            if _basic(handle, parent).attributes & (UNSAFE | _DIRECTORY) != _DIRECTORY:
+                raise ValueError(f"Unsafe directory: {parent}")
+
+
+@contextmanager
+def pin(path):
+    disk = device(path)
+    with _parents(path) as handles:
+        pinned = PinnedParents(path, handles, disk)
+        try:
+            yield pinned
+        finally:
+            pinned.handles = None
 
 
 # A movable lease requests DELETE access itself. It denies other opens for
@@ -237,9 +271,13 @@ _thread = local()
 
 
 @contextmanager
-def reader(path: Path, *, movable=False, lock=False):
+def reader(path: Path, *, movable=False, lock=False, pinned=None):
     access = _READ | (_DELETE if movable else 0)
-    with _parents(path):
+    with ExitStack() as stack:
+        if pinned is None or movable or lock:
+            stack.enter_context(_parents(path))
+        else:
+            pinned.check(path)
         handle = _open(
             _native(path),
             access,

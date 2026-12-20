@@ -42,13 +42,13 @@ RESERVED = frozenset(
 )
 
 
+def reserved_name(name: str) -> bool:
+    key = name.casefold()
+    return key in RESERVED or ".dedup_bak_" in key or key.startswith(".dedup-tmp-")
+
+
 def reserved(path: Path) -> bool:
-    return any(
-        part.casefold() in RESERVED
-        or ".dedup_bak_" in part.casefold()
-        or part.casefold().startswith(".dedup-tmp-")
-        for part in path.parts
-    )
+    return any(map(reserved_name, path.parts))
 
 
 def _unique(items):
@@ -152,6 +152,20 @@ class Policy:
             or self.blocked_by_exclusion(path, state)
             or path.suffix.lower() in self.exclude_ext
         )
+
+    def child_filter(self, parent: Path, state: Path):
+        """Only direct children can introduce an exclusion under an admitted parent."""
+        roots = (state, *(Path(p) for p in self.exclude if not remote(p)))
+        excluded = {p for p in roots if p.parent == parent}
+
+        def blocked(name: str) -> bool:
+            if reserved_name(name):
+                return True
+            if excluded and parent / name in excluded:
+                return True
+            return bool(self.exclude_ext) and Path(name).suffix.lower() in self.exclude_ext
+
+        return blocked
 
     def protected(self, path: str, *, cloud=False) -> bool:
         if cloud:

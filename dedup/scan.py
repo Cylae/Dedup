@@ -23,9 +23,12 @@ BLOCK = 1024 * 1024
 def hashes(stream) -> tuple[str, str]:
     sha = hashlib.sha256()
     md5 = hashlib.md5(usedforsecurity=False)
-    while block := stream.read(BLOCK):
+    # Avoid a megabyte allocation for every tiny file and its EOF probe.
+    request = WINDOW
+    while block := stream.read(request):
         sha.update(block)
         md5.update(block)
+        request = BLOCK if len(block) == request else WINDOW
     return sha.hexdigest(), md5.hexdigest()
 
 
@@ -92,9 +95,9 @@ def assert_current(entry: Entry, path: Path, *, check_links=False):
         raise ValueError(f"File changed: {path}")
 
 
-def _read(entry: Entry, quick: bool, cache: dict | None):
+def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None):
     path = Path(entry.path)
-    with fs.lease(path) as stream:
+    with fs.lease(path, pinned=pinned) as stream:
         assert_current(entry, path, check_links=True)
         changed = fs.change_ns(path) if cache is not None and not quick else 0
         key = f"{entry.identity}:{entry.size}:{entry.mtime_ns}:{changed}"
@@ -163,6 +166,7 @@ class Scanner:
             if parent in seen:
                 continue
             seen.add(parent)
+            blocked = self.policy.child_filter(parent, self.state)
             try:
                 # On Windows the directory listing already contains size and attributes.
                 with os.scandir(fs.checked(parent)) as items:
@@ -175,11 +179,10 @@ class Scanner:
                             directory = stat.S_ISDIR(info.st_mode)
                             if not directory and not self._size(info.st_size):
                                 continue
-                            path = Path(item.path)
-                            if self.policy.blocked(path, self.state):
+                            if blocked(item.name):
                                 continue
                             if directory:
-                                directories.append(path)
+                                directories.append(Path(item.path))
                             else:
                                 yield info.st_size, item.path
                         except (OSError, ValueError) as exc:
@@ -189,12 +192,18 @@ class Scanner:
 
     def _local(self, db, size, paths):
         visited = set()
+        for batch in batched(paths, 256):
+            with fs.scan_parents([name for _, name in batch]) as pinned:
+                checked = list(self._inspect(db, size, batch, visited, pinned))
+            yield from checked
+
+    def _inspect(self, db, size, paths, visited, pinned):
         for _, name in paths:
             path = Path(name)
             if path in visited:
                 continue
             try:
-                st = fs.checked(path).lstat()
+                st = fs.checked(path, pinned=pinned).lstat()
                 if fs.unsafe(st) or st.st_size != size or not stat.S_ISREG(st.st_mode):
                     raise ValueError("File changed during inventory")
                 names = {path}
@@ -250,17 +259,36 @@ class Scanner:
             self._skip("Drive", message)
 
     def _process(self, entries, quick, cache, stack, pools):
-        def work(entry):
-            try:
-                return entry, _read(entry, quick, cache)
-            except (OSError, ValueError) as exc:
-                return entry, exc
+        def work(chunk):
+            results = []
+            with fs.scan_parents([entry.path for entry in chunk]) as pinned:
+                for entry in chunk:
+                    try:
+                        results.append((entry, _read(entry, quick, cache, pinned)))
+                    except (OSError, ValueError) as exc:
+                        results.append((entry, exc))
+            return results
 
         for batch in batched(entries, 256):
-            n = media.workers(batch, self.limits) if self.jobs == "auto" else self.jobs
-            if n not in pools:
-                pools[n] = stack.enter_context(ThreadPoolExecutor(max_workers=n))
-            for entry, result in pools[n].map(work, batch):
+            largest = max(entry.size for entry in batch)
+            n = self.jobs
+            if n == "auto":
+                n = media.workers(batch, self.limits)
+                # These updates are too small for hashlib to release the GIL.
+                if largest < 2048:
+                    n = 1
+            # Keep large full reads independently schedulable across the workers.
+            width = min(32, max(1, len(batch) // n))
+            if not quick and largest > BLOCK:
+                width = 1
+            chunks = batched(batch, width)
+            if n == 1:
+                results = map(work, chunks)
+            else:
+                if n not in pools:
+                    pools[n] = stack.enter_context(ThreadPoolExecutor(max_workers=n))
+                results = pools[n].map(work, chunks)
+            for entry, result in chain.from_iterable(results):
                 if isinstance(result, Exception):
                     self._skip(entry.path, result)
                 else:

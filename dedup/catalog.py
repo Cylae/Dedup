@@ -4,7 +4,7 @@ import json
 import sqlite3
 import tempfile
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
+from dataclasses import fields
 from itertools import batched
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from . import filesystem as fs
 from .model import Entry
 
 MEMORY_LIMIT = 32768
+_ENTRY_FIELDS = tuple(field.name for field in fields(Entry))
 
 
 def _open(stack, path):
@@ -59,9 +60,11 @@ def inventory(paths, state: Path):
 
 
 def store(db, table, entry, token):
+    # Entry is immutable. Avoid recursively copying every field before encoding.
+    body = {name: getattr(entry, name) for name in _ENTRY_FIELDS}
     db.execute(
         f"INSERT INTO {table} VALUES (?,?,?)",
-        (entry.size, token, json.dumps(asdict(entry), separators=(",", ":"))),
+        (entry.size, token, json.dumps(body, separators=(",", ":"))),
     )
 
 
