@@ -36,7 +36,7 @@ class PortableBuild(unittest.TestCase):
         build(self.bundle)
         source = self.root / "test folder"
         source.mkdir()
-        for file in ("original.txt", "copy.txt"):
+        for file in ("original.txt", "copy.txt", "ignored.mp4"):
             (source / file).write_bytes(b"matched")
         report = self.root / "report.html"
         result = subprocess.run(
@@ -47,6 +47,8 @@ class PortableBuild(unittest.TestCase):
                 self.bundle,
                 "scan",
                 source,
+                "--type",
+                "text",
                 "--min-size",
                 "0",
                 "--report",
@@ -58,8 +60,17 @@ class PortableBuild(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         page = report.read_text(encoding="utf-8")
-        for fragment in ("Duplicate explorer", "original.txt", "copy.txt"):
+        for fragment in (
+            "Duplicate explorer",
+            "original.txt",
+            "copy.txt",
+            'id="file-type"',
+            '"file_type":"text"',
+        ):
             self.assertIn(fragment, page)
+        self.assertNotIn("ignored.mp4", page)
+        self.assertNotIn("@@EXTENSIONS@@", page)
+        self.assertNotIn("@@TYPE_LABELS@@", page)
 
     def test_existing_hardlink_is_untouched(self):
         original = self.root / "original"

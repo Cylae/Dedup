@@ -43,6 +43,17 @@ If the terminal finishes but the browser does not open, open the saved `report.h
 
 ## Customize a scan
 
+Open **All file types** in the launcher to select one or more families. For example, select **Videos** and **Plain text and notes**. Choosing **All file types** clears the selection. Filters use the filename extension and ignore case. Files with unknown extensions and files without extensions have separate categories.
+
+```powershell
+.\One-Click.cmd --all-drives --type video --summary
+python -m dedup one-click D:\Media --type video,image,audio --summary
+```
+
+Use the **File type** dropdown in the HTML report to narrow the displayed groups and CSV export. A match on any copy or known hardlink keeps the whole group visible. [All file families and worker settings](docs/commands.md#scan-options)
+
+In automatic mode, local volumes and Google Drive start together. Each volume has its own read limit. Use `--jobs 1` to run inventories in sequence and `--drive-checkers 1` to limit parallel requests within the Drive listing.
+
 Run the first command for a folder picker and an English settings menu. Choose a number to change a setting, press Enter to scan, or enter `q` to cancel. The second command previews two folders with a combined progress bar and prints up to ten groups.
 
 ```powershell

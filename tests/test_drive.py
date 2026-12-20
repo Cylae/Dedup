@@ -104,6 +104,7 @@ class Metadata(unittest.TestCase):
         ):
             with self.subTest(row=extra):
                 self.assertEqual(self.scan(FILE, extra), [])
+                self.assertEqual(self.client.skipped, 2)
                 self.assertIn("Skipped 2", self.client.warnings[-1])
 
     def test_bad_metadata_never_downgrades_to_a_weaker_digest(self):
@@ -253,6 +254,25 @@ class Transport(unittest.TestCase):
         self.assertEqual(last[last.index("--retries") + 1], "1")
         self.assertEqual(last[last.index("--low-level-retries") + 1], "1")
         self.assertFalse(any(call.kwargs.get("shell") for call in self.calls.call_args_list))
+
+    def test_tuning_only_applies_to_recursive_inventory(self):
+        client = Drive(checkers=12, tps=15)
+        (entry,) = client.inventory(FOLDER)
+        client.verify(entry)
+        for call in self.calls.call_args_list:
+            command = call.args[0]
+            if "--recursive" in command:
+                self.assertIn("--checkers=12", command)
+                self.assertIn("--tpslimit=15", command)
+                self.assertIn("--drive-list-chunk=1000", command)
+                self.assertIn("--drive-fast-list-bug-fix=true", command)
+            else:
+                self.assertIn("--tpslimit=8", command)
+                self.assertNotIn("--checkers=12", command)
+
+        for settings in (dict(tps=0), dict(tps=21), dict(checkers=17), dict(checkers=0)):
+            with self.assertRaises(ValueError):
+                Drive(**settings)
 
     def test_nonzero_exit_discards_complete_json(self):
         os.environ["DEDUP_DRIVE_FIXTURE"] = "error"

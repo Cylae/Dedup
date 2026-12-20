@@ -7,7 +7,7 @@ Use Python 3.12 or later and run from the project root. Local file operations ar
 | Area | Responsibility |
 | --- | --- |
 | `__main__.py`, `picker.py`, `One-Click.cmd` | Arguments, execution gates, scope and folder dialogs, and review bundle |
-| `options.py`, `progress.py` | Interactive scan settings, size parsing, stderr progress and phase estimates |
+| `options.py`, `filetypes.py`, `progress.py` | Interactive scan settings, shared extension map, size parsing, stderr progress and phase estimates |
 | `model.py`, `scan.py`, `plan.py` | Evidence, candidate filtering, digest grouping, strategies, interactive choices and plan reconstruction |
 | `catalog.py`, `media.py` | Temporary SQLite index and Windows storage detection |
 | `storage.py`, `filesystem.py`, `win32.py` | Policy validation, strict JSON, file publication, safe paths, handles and locks |

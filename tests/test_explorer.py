@@ -152,6 +152,22 @@ class ExplorerTests(unittest.TestCase):
         assert.equal(rows.children.length,25);
         assert.equal(elements.files.textContent,"56");
         assert.equal([...csv(matches)].length,57);
+        assert.equal(typeBit("archive:folder/CLIP.MKV"),typeBits.get("video"));
+        assert.equal(typeBit("archive:.hidden"),typeBits.get("none"));
+        assert.equal(typeBit("C:\\parent.mp4\\foo.unknown"),typeBits.get("other"));
+        assert.equal(typeBit("README.TXT"),typeBits.get("text"));
+        scan.groups[3].entries = [{...scan.groups[3].entries[0],peers:["a","C:\\alias.MOV"]},
+                                  {...scan.groups[3].entries[1],path:"file.txt"}];
+        for (const key of ["video","text"]) {
+          fileType.value = key;
+          fileType.onchange();
+          assert.equal(matches.length,1);
+          assert.equal(matches[0].id,"group-3");
+          assert.equal([...csv(matches)].length,3);
+        }
+        elements.reset.onclick();
+        assert.equal(fileType.value,"");
+        assert.equal(matches.length,28);
         elements.next.onclick();
         assert.equal(rows.children.length,3);
         assert.equal(elements.next.disabled,true);

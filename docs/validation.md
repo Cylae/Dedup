@@ -1,6 +1,22 @@
 # Windows validation report
 
-This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 169 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 207 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+
+The rebuilt portable archive matched all 24 Python modules and the HTML template after line ending normalization. An isolated archive run selected video and text files, excluded an image with identical content, wrote a debug log and generated a report. Rebuilding its plan in preview mode returned the original approval.
+
+## Concurrent inventory and comparison
+
+The following measurements compare the working tree before and after the parallel inventory and directory batching changes. Times are medians of three runs in seconds for each phase on one local volume. Each version used the same files, a minimum size of zero, automatic worker selection, the operating system cache enabled and the digest cache disabled. The serialized scan and five strategy totals matched for each workload.
+
+| Workload | Scan before | Scan after | Comparison before | Comparison after |
+| --- | ---: | ---: | ---: | ---: |
+| 1,200 files of 64 bytes | 1.773 | 0.732 | 0.906 | 0.365 |
+| 1,200 files of 64 to 363 bytes | 2.340 | 0.871 | 0.938 | 0.367 |
+| 48 files around 4 MiB | 0.350 | 0.324 | 0.045 | 0.039 |
+
+The files were distributed by index modulo 16 across nested directories. Each body began with the four-byte little-endian index modulo half the file count, followed by zero padding. Each file had one duplicate. Fixture creation, exports and cleanup were outside the timers.
+
+Thread barriers in `tests/test_parallel.py` verify that two simulated volumes and a Drive listing overlap and that two readers run together. These tests use local fixtures. The table gives no estimate of live Google Drive performance or throughput on separate physical devices.
 
 ## Terminal validation
 

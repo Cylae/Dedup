@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from contextlib import contextmanager
 
+from .filetypes import LABELS
+
 
 @contextmanager
 def _window():
@@ -28,10 +30,12 @@ def choose_folder():
         return askdirectory(parent=window, title="Dedup — choose a folder to review", mustexist=True)
 
 
-def choose_scope(roots: list[str], profiles: Callable[[], list[str]]) -> tuple[str, str | None] | None:
+def choose_scope(
+    roots: list[str], profiles: Callable[[], list[str]], file_type="all"
+) -> tuple[str, str | None, str] | None:
     """Look up rclone profiles only when the user selects the combined scan."""
     with _window() as window:
-        from tkinter import StringVar, ttk
+        from tkinter import BooleanVar, Menu, StringVar, ttk
 
         window.title("Dedup — One-click")
         window.resizable(False, False)
@@ -68,7 +72,11 @@ def choose_scope(roots: list[str], profiles: Callable[[], list[str]]) -> tuple[s
 
         def accept():
             nonlocal result
-            result = (mode.get(), profile.get() if mode.get() == "mixed" else None)
+            result = (
+                mode.get(),
+                profile.get() if mode.get() == "mixed" else None,
+                ",".join(selected()) or "all",
+            )
             window.quit()
 
         for key, label in (
@@ -88,6 +96,34 @@ def choose_scope(roots: list[str], profiles: Callable[[], list[str]]) -> tuple[s
         status.pack(anchor="w")
         disks = "Local drives     " + "   ".join(roots) if roots else "No eligible local drives."
         ttk.Label(panel, text=disks, wraplength=350).pack(anchor="w")
+        types = {k: BooleanVar(window, k in file_type.split(",")) for k in LABELS if k != "all"}
+        choose_types = ttk.Menubutton(panel)
+        menu = Menu(choose_types, tearoff=False)
+        choose_types.configure(menu=menu)
+        choose_types.pack(fill="x", pady=(12, 4))
+        selection = ttk.Label(panel, wraplength=350)
+        selection.pack(anchor="w")
+
+        def selected():
+            return [k for k, value in types.items() if value.get()]
+
+        def refresh():
+            keys = selected()
+            choose_types.configure(
+                text=f"Choose file types ({len(keys)} selected)" if keys else "All file types"
+            )
+            selection.configure(text=", ".join(LABELS[k] for k in keys))
+
+        def reset():
+            for value in types.values():
+                value.set(False)
+            refresh()
+
+        menu.add_command(label="All file types", command=reset)
+        menu.add_separator()
+        for key, value in types.items():
+            menu.add_checkbutton(label=LABELS[key], variable=value, command=refresh)
+        refresh()
         ttk.Label(panel, text="One report. Original files stay in place.").pack(anchor="w", pady=(4, 16))
         start = ttk.Button(panel, text="Choose folder…", command=accept)
         start.pack(side="right")

@@ -1,6 +1,7 @@
 """Command-line interface. Reading, planning and applying are separate operations."""
 
 import argparse
+import hashlib
 import logging
 import sqlite3
 import sys
@@ -18,6 +19,7 @@ from . import (
     diagnostics,
     drive,
     execute,
+    filetypes,
     options,
     picker,
     plan,
@@ -55,11 +57,27 @@ def _options(parser, *, quick=False):
 def _workers(parser):
     parser = parser.add_argument_group("Performance and Drive")
     parser.add_argument(
+        "--drive-checkers",
+        type=int,
+        choices=drive.CHECKERS,
+        metavar="N",
+        default=drive.DEFAULT_CHECKERS,
+        help="Parallel rclone listing requests (1 to 16, default %(default)s)",
+    )
+    parser.add_argument(
+        "--drive-tps",
+        type=int,
+        choices=drive.TPS,
+        metavar="N",
+        default=drive.DEFAULT_TPS,
+        help="Drive listing transactions per second (1 to 20, default %(default)s)",
+    )
+    parser.add_argument(
         "--jobs",
         type=options.jobs,
         choices=options.JOBS,
         default="auto",
-        help="Automatic storage detection or a fixed worker count",
+        help="Per-volume detection (up to 8 local workers) or a fixed total. Use 1 for serial inventories",
     )
     parser.add_argument(
         "--timeout",
@@ -137,6 +155,15 @@ def parser():
     compare = command("compare", "Compare five cleanup strategies in one scan")
     preview = command("plan", "Review actions and optionally save an approvable plan")
     for p in (scan, compare, preview, quick):
+        p.add_argument(
+            "--type",
+            "--file-type",
+            dest="file_type",
+            default="all",
+            type=filetypes.selection,
+            metavar="TYPES",
+            help="File families, e.g. video,text. Choices: " + ", ".join(filetypes.LABELS),
+        )
         p.add_argument("paths", nargs="*", help="Local files or directories")
         p.add_argument("--drive", metavar="REMOTE", help="Configured Drive folder, e.g. gdrive:Photos")
         _options(p, quick=p is quick)
@@ -227,10 +254,10 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
             def profiles():
                 return drive.Drive(min(args.timeout, 5), exclude=policy.exclude).profiles()
 
-            choice = picker.choose_scope(roots, profiles)
+            choice = picker.choose_scope(roots, profiles, args.file_type)
             if choice is None:
                 return None
-            mode, args.drive = choice
+            mode, args.drive, args.file_type = choice
             if mode == "mixed" and not args.drive:
                 raise ValueError("Select a Google Drive profile for a combined scan.")
             args.pick = mode == "folder"
@@ -294,12 +321,23 @@ def _scan(args, state, saved):
     if any(p.suffix.lower() not in (".csv", ".html", ".json") for p in outputs):
         raise ValueError("Choose .csv, .html or .json for reports.")
     with progress.display(args) as meter:
-        client = drive.Drive(args.timeout, exclude=policy.exclude, progress=meter) if remote else None
+        client = (
+            drive.Drive(
+                args.timeout,
+                exclude=policy.exclude,
+                progress=meter,
+                checkers=args.drive_checkers,
+                tps=args.drive_tps,
+            )
+            if remote
+            else None
+        )
         scan = Scanner(
             state,
             policy,
             jobs=args.jobs,
             include_empty=args.include_empty,
+            file_type=args.file_type,
             cache=args.cache,
             progress=meter,
         ).run(roots, remote=remote, client=client)
@@ -314,6 +352,8 @@ def _scan(args, state, saved):
         data = reports.summary(
             scan, args.command, allow_peers=args.allow_peers, comparison=compare, progress=meter
         )
+        if args.file_type != "all":
+            data["file_type"] = args.file_type
     if args.command == "plan" or quick:
         choices = None
         if args.review:
@@ -338,6 +378,7 @@ def _scan(args, state, saved):
                 args.allow_peers,
                 choices,
                 scan,
+                file_type=args.file_type,
             )
             data["plan"] = doc
             log.info("plan actions=%d", len(doc["actions"]))
@@ -345,8 +386,15 @@ def _scan(args, state, saved):
                 meter.advance()
             if save:
                 log.info("saving plan path=%r", str(save))
-                data.update(file=str(save), approval=plan.approval(doc))
-                publish(save, encode(doc, pretty=True))
+                if quick and len(doc["actions"]) >= 10000:
+                    # Reuse the canonical bytes for large automatic plans.
+                    content = encode(doc)
+                    data.update(file=str(save), approval=hashlib.sha256(content).hexdigest())
+                    publish(save, content)
+                    del content
+                else:
+                    data.update(file=str(save), approval=plan.approval(doc))
+                    publish(save, encode(doc, pretty=True))
                 if meter:
                     meter.advance()
     data["reports"] = list(map(str, outputs))
@@ -425,7 +473,14 @@ def dispatch(args, stack):
         if cmd == "apply":
             with progress.display(args) as meter:
                 rows, client, policy = plan.rebuild(
-                    data, state, saved, args.timeout, args.jobs, progress=meter
+                    data,
+                    state,
+                    saved,
+                    args.timeout,
+                    args.jobs,
+                    progress=meter,
+                    checkers=args.drive_checkers,
+                    tps=args.drive_tps,
                 )
                 if not live:
                     return {"file": args.file, "plan": data, "approval": digest}

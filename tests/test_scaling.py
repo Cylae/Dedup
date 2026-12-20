@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dedup import catalog, media
-from dedup.model import Entry
 from dedup.scan import Scanner
 from dedup.storage import Policy
 from tests.support import Sandbox
@@ -137,14 +136,15 @@ class Scale(Sandbox):
         with patch.object(media, "_properties", side_effect=OSError("denied")):
             self.assertEqual(media.concurrency("C:"), 1)
 
-    @unittest.skipUnless(os.name == "nt", "Windows drive letters")
-    def test_mixed_volumes_use_slowest_limit_once_per_drive(self):
-        batch = [Entry("C:/a", 1, 0, "1"), Entry("D:/b", 1, 0, "2")]
+    def test_volume_limits_cached_separately_per_scan(self):
         limits = {}
         with patch.object(media, "concurrency", side_effect={"C:": 4, "D:": 1}.get) as probe:
-            self.assertEqual(media.workers(batch, limits), 1)
-            self.assertEqual(media.workers(batch[:1], limits), 4)
+            for _ in range(2):
+                self.assertEqual(media.reader_limit("C:", limits), 4)
+                self.assertEqual(media.reader_limit("D:", limits), 1)
             self.assertEqual(probe.call_count, 2)
+            self.assertEqual(media.reader_limit("D:", {}), 1)
+            self.assertEqual(probe.call_count, 3)
 
     def test_explicit_jobs_do_not_require_a_probe(self):
         self.write("a")

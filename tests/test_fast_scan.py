@@ -48,7 +48,7 @@ class FastScan(Sandbox):
         for i in range(32):
             self.write(str(i))
         with (
-            patch.object(scan.media, "workers", return_value=4),
+            patch.object(scan.media, "concurrency", return_value=4),
             patch.object(scan, "ThreadPoolExecutor", wraps=scan.ThreadPoolExecutor) as pool,
         ):
             auto = scan.Scanner(self.state, Policy(0)).run([self.files])

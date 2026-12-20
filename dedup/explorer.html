@@ -68,7 +68,8 @@ th {font-weight:600; color:var(--muted)}
 #warnings {background:var(--cream); color:var(--amber); margin:1rem 0}
 #warnings summary {color:inherit}
 #warnings ul {max-height:14rem; overflow:auto; margin:0 1rem 1rem; padding-inline-start:1.5rem}
-.tools {display:grid; grid-template-columns:minmax(14rem,1fr) repeat(5,auto); margin:1.7rem 0 .75rem; font-size:.92rem}
+.tools {display:grid; grid-template-columns:minmax(13rem,1fr) repeat(6,auto); margin:1.7rem 0 .75rem; font-size:.92rem}
+#file-type {max-width:10rem}
 .search {position:relative}
 .search svg {position:absolute; top:50%; left:.8rem; transform:translateY(-50%); color:var(--muted)}
 input {width:100%; padding-left:2.5rem}
@@ -111,9 +112,10 @@ nav {border-top:1px solid var(--rule); padding:.9rem 1.25rem}
 nav button {font-size:.88rem}
 footer {text-align:center; margin:1.5rem 0 2.5rem}
 .assist {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
-@media (max-width:71rem) {
-  .tools {grid-template-columns:1fr 1.3fr 1fr auto auto}
+@media (max-width:78rem) {
+  .tools {grid-template-columns:1fr 1fr 1.3fr 1fr auto auto}
   .search {grid-column:1/-1}
+  #file-type {max-width:100%}
 }
 @media (max-width:60rem) {
   :root {--cols:minmax(0,1fr) 5rem 3.7rem 6rem 6rem 1.25rem}
@@ -121,7 +123,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
   .stats>div {padding:1rem 1.2rem}
   .columns,.open {gap:.6rem}
 }
-@media (max-width:46rem) {
+@media (max-width:52rem) {
   header .row {min-height:3rem}
   .export {font-size:.86rem; padding:.55rem}
   .intro {margin-top:1.25rem}
@@ -130,7 +132,6 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
   .stats {font-size:.82rem}
   .tools {gap:.4rem; grid-template-columns:repeat(2,minmax(0,1fr))}
   .tools button {padding-inline:.4rem}
-  #sort {grid-column:1/-1}
   .columns {display:none}
   .open {grid-template-columns:minmax(0,1fr) auto 1.1rem; gap:.35rem; text-align:left; font-size:.83rem}
   .name {grid-area:1/1/2/3}
@@ -221,6 +222,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     <select id="location" aria-label="Location">
       <option value="">All locations</option><option value="local">Local only</option><option value="mixed">Mixed</option><option value="drive">Drive only</option>
     </select>
+    <select id="file-type" aria-label="File type" title="Show groups with any matching filename or hardlink"></select>
     <select id="show" aria-label="Show groups with">
       <option value="">All groups</option><option value="protected">Protected copies</option><option value="peers">Hardlink peers</option>
       <option value="incomplete">Incomplete coverage</option><option value="md5">MD5 fallback</option>
@@ -256,6 +258,10 @@ const count = new Intl.NumberFormat("en-US").format;
 const selected = new Set();
 const search = byId("search"), shortlist = byId("shortlist");
 const order = byId("sort"), locationFilter = byId("location"), show = byId("show");
+const fileType = byId("file-type");
+const typeLabels = @@TYPE_LABELS@@;
+const extensions = new Map(Object.entries(@@EXTENSIONS@@));
+const typeBits = new Map(Object.keys(typeLabels).map((type,i) => [type,1 << i]));
 let matches = [], current = 0, query = "", timer;
 
 function size(bytes) {
@@ -290,6 +296,11 @@ function icon(id) {
 
 function describeScan() {
   const {stats, warnings, comparison} = scan;
+  for (const [key,label] of Object.entries(typeLabels)) {
+    const option = node("option",label);
+    option.value = key === "all" ? "" : key;
+    fileType.append(option);
+  }
   if (scan.file && scan.approval && scan.plan) {
     byId("plan").hidden = false;
     byId("plan-title").textContent = "Saved " + scan.plan.strategy + " preview · "
@@ -304,9 +315,12 @@ function describeScan() {
     byId("sources").hidden = false;
   }
   byId("scope").textContent = count(stats.indexed) + " indexed · " + count(stats.skipped) + " skipped";
+  if (scan.file_type) byId("scope").textContent += " · Scanned " +
+    scan.file_type.split(",").map(k => typeLabels[k]).join(", ");
   if (warnings.length) {
     byId("warnings").hidden = false;
-    byId("warning-count").textContent = "Scan warnings (" + count(warnings.length) + ")";
+    byId("warning-count").textContent = "Scan warnings (" + count(warnings.length) + ")"
+      + (stats.skipped > warnings.length ? " · " + count(stats.skipped) + " skipped · Results may be incomplete" : "");
     const list = byId("warning-list");
     const details = byId("warnings");
     details.ontoggle = () => {
@@ -366,14 +380,35 @@ const sorts = {
   path: (a,b) => a.entries[0].path.localeCompare(b.entries[0].path, "en")
 };
 
+function typeBit(path) {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"), path.indexOf(":"))+1);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length-1) return typeBits.get("none");
+  return typeBits.get(extensions.get(name.slice(dot+1).toLowerCase()) || "other");
+}
+
+function groupTypes(group) {
+  if (group.typeMask !== undefined) return group.typeMask;
+  let mask = 0;
+  for (const e of group.entries) {
+    mask |= typeBit(e.path);
+    for (const peer of e.peers) if (peer !== e.path) mask |= typeBit(peer);
+  }
+  group.typeMask = mask;
+  return mask;
+}
+
 function filter() {
   clearTimeout(timer);
   query = search.value.trim().toLowerCase();
   const savedOnly = shortlist.getAttribute("aria-pressed") === "true";
+  const family = typeBits.get(fileType.value);
+  const location = locationFilter.value, flag = filters[show.value];
   matches = scan.groups.filter(g =>
     (!savedOnly || selected.has(g.id)) &&
-    (!locationFilter.value || g.kind === locationFilter.value) &&
-    (!show.value || filters[show.value](g)) &&
+    (!location || g.kind === location) &&
+    (!family || (groupTypes(g) & family)) &&
+    (!flag || flag(g)) &&
     (!query || contains(g.id) || g.entries.some(hit))
   ).sort(sorts[order.value]);
   summarize();
@@ -527,7 +562,7 @@ byId("export").onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href),30000);
 };
-for (const input of [show,locationFilter,order]) input.onchange = filter;
+for (const input of [show,locationFilter,fileType,order]) input.onchange = filter;
 search.oninput = () => {
   clearTimeout(timer);
   byId("export").disabled = true;
@@ -538,7 +573,7 @@ shortlist.onclick = () => {
   filter();
 };
 byId("reset").onclick = () => {
-  search.value = show.value = locationFilter.value = "";
+  search.value = show.value = locationFilter.value = fileType.value = "";
   order.value = "potential";
   shortlist.setAttribute("aria-pressed","false");
   filter();

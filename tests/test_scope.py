@@ -32,10 +32,10 @@ class CombinedReview(Sandbox):
         second = self.second / "two.txt"
         second.write_bytes(b"test")
 
-        def combined(roots, profiles):
+        def combined(roots, profiles, file_type):
             self.assertEqual(roots, self.roots)
             self.assertEqual(profiles(), ["archive:"])
-            return "mixed", "archive:"
+            return "mixed", "archive:", file_type
 
         with patch.object(picker, "choose_scope", side_effect=combined):
             result = self.cli("one-click", "--choose")
@@ -77,12 +77,12 @@ class CombinedReview(Sandbox):
         self.assertFalse((self.state / "settings.json").exists())
 
     def test_local_only_and_folder_modes_do_not_invoke_rclone(self):
-        with patch.object(picker, "choose_scope", return_value=("local", None)):
+        with patch.object(picker, "choose_scope", return_value=("local", None, "all")):
             local = self.cli("one-click", "--choose")
         self.assertEqual(local["plan"]["roots"], self.roots)
         self.assertIsNone(local["plan"]["drive"])
         with (
-            patch.object(picker, "choose_scope", return_value=("folder", None)),
+            patch.object(picker, "choose_scope", return_value=("folder", None, "all")),
             patch("dedup.__main__._choose_folder", return_value=str(self.files)),
         ):
             folder = self.cli("one-click", "--choose")
@@ -151,7 +151,19 @@ class ScopePicker(unittest.TestCase):
             self.assertEqual(start["text"], "Start scan")
             start.invoke()
 
-        self.assertEqual(self.interact(lambda: ["archive:"], select), ("mixed", "archive:"))
+        self.assertEqual(self.interact(lambda: ["archive:"], select), ("mixed", "archive:", "all"))
+
+    def test_multiple_file_families(self):
+        def select(buttons, combo):
+            menu_button = next(
+                w for w in combo.master.winfo_children() if w.winfo_class() == "TMenubutton"
+            )
+            menu = menu_button.nametowidget(menu_button["menu"])
+            menu.invoke("Videos")
+            menu.invoke("Plain text and notes")
+            buttons["Choose folder…"].invoke()
+
+        self.assertEqual(self.interact(lambda: [], select), ("folder", None, "video,text"))
 
     def test_multiple_profiles_require_explicit_selection(self):
         profiles = Mock(return_value=["account one:", "account two:"])
@@ -165,7 +177,7 @@ class ScopePicker(unittest.TestCase):
             combo.event_generate("<<ComboboxSelected>>")
             start.invoke()
 
-        self.assertEqual(self.interact(profiles, select), ("mixed", "account two:"))
+        self.assertEqual(self.interact(profiles, select), ("mixed", "account two:", "all"))
 
     def test_missing_profile_blocks_combined_scan_but_allows_local_choice(self):
         def select(buttons, combo):
@@ -176,4 +188,4 @@ class ScopePicker(unittest.TestCase):
             start.invoke()
 
         for profiles in (Mock(return_value=[]), Mock(side_effect=OSError("rclone missing"))):
-            self.assertEqual(self.interact(profiles, select), ("local", None))
+            self.assertEqual(self.interact(profiles, select), ("local", None, "all"))

@@ -1,13 +1,14 @@
 """Deterministic planning, explicit interactive choices and saved plan verification."""
 
 import hashlib
+import os
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
-from functools import lru_cache
+from itertools import batched, groupby
 from pathlib import Path
 
-from . import drive
+from . import drive, filetypes
 from . import filesystem as fs
 from .diagnostics import TRACE, log
 from .model import Action, Entry, Group, Scan
@@ -40,7 +41,7 @@ def _eligible(a: Entry, b: Entry) -> bool:
 
 
 def actions(
-    groups: list[Group], strategy: str, *, allow_peers=False, choices=None, eligible=_eligible
+    groups: Sequence[Group], strategy: str, *, allow_peers=False, choices=None, eligible=_eligible
 ) -> list[Action]:
     if strategy not in STRATEGIES:
         raise ValueError("Unknown cleanup strategy.")
@@ -113,24 +114,53 @@ def actions(
     return plan
 
 
-def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[dict]:
-    result = []
-    eligible = lru_cache(maxsize=None)(_eligible)
-    for strategy in progress.track("Comparing", STRATEGIES, "strategies") if progress else STRATEGIES:
-        log.debug("compare strategy=%s groups=%d", strategy, len(groups))
-        rows = actions(groups, strategy, allow_peers=allow_peers, eligible=eligible)
-        result.append(
-            {
-                "strategy": strategy,
-                "actions": len(rows),
-                "bytes": sum(r.target.size for r in rows),
-                **{
-                    kind: sum(r.action == kind for r in rows)
-                    for kind in ("quarantine", "hardlink", "trash")
-                },
-            }
+def _link_checks(groups):
+    paths = []
+    for group in groups:
+        devices = defaultdict(list)
+        for e in group.entries:
+            if e.source == "local" and not e.protected and e.covered:
+                devices[e.identity.partition(":")[0]].append(e.path)
+        for names in devices.values():
+            if len(names) > 1:
+                paths.extend(names)
+    profiles = {}
+    for _, siblings in groupby(sorted(paths), key=os.path.dirname):
+        for batch in batched(siblings, 128):
+            with fs.scan_parents(batch) as pinned:
+                for name in batch:
+                    profiles[name] = fs.link_profile(Path(name), pinned=pinned)
+
+    def eligible(a, b):
+        return (
+            a.source == b.source == "local"
+            and b.links == 1
+            and fs.compatible(profiles.get(a.path), profiles.get(b.path))
         )
-        log.info("comparison=%s eligibility_cache=%s", result[-1], eligible.cache_info())
+
+    return eligible
+
+
+def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[dict]:
+    result: list[dict] = [
+        dict(strategy=s, actions=0, bytes=0, quarantine=0, hardlink=0, trash=0) for s in STRATEGIES
+    ]
+    if progress:
+        progress.start("Comparing", {"": len(groups)}, "groups")
+    for batch in batched(groups, 256):
+        eligible = _link_checks(batch)
+        for totals in result:
+            rows = actions(batch, totals["strategy"], allow_peers=allow_peers, eligible=eligible)
+            totals["actions"] += len(rows)
+            for row in rows:
+                totals["bytes"] += row.target.size
+                totals[row.action] += 1
+        if progress:
+            progress.advance(amount=len(batch))
+    if progress:
+        progress.finish()
+    for totals in result:
+        log.info("comparison=%s", totals)
     return result
 
 
@@ -195,6 +225,8 @@ def document(
     allow_peers: bool,
     choices,
     scan: Scan,
+    *,
+    file_type="all",
 ):
     rows = actions(scan.groups, strategy, choices=choices, allow_peers=allow_peers)
     data = {
@@ -209,6 +241,8 @@ def document(
         "choices": choices,
         "actions": [asdict(r) for r in rows],
     }
+    if file_type != "all":
+        data["file_type"] = filetypes.selection(file_type)
     return data, rows
 
 
@@ -216,7 +250,17 @@ def approval(data) -> str:
     return hashlib.sha256(encode(data)).hexdigest()
 
 
-def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int | str, *, progress=None):
+def rebuild(
+    data,
+    state: Path,
+    saved: Policy,
+    timeout: int,
+    jobs: int | str,
+    *,
+    progress=None,
+    checkers=drive.DEFAULT_CHECKERS,
+    tps=drive.DEFAULT_TPS,
+):
     """Use the document only as scan options. Never deserialize rows into executable actions."""
     keys = {
         "format",
@@ -232,7 +276,7 @@ def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int | str, *, 
     }
     if (
         not isinstance(data, dict)
-        or set(data) != keys
+        or set(data) not in (keys, keys | {"file_type"})
         or data["format"] != "dedup-plan-1"
         or data["state"] != str(state)
         or not isinstance(data["roots"], list)
@@ -244,12 +288,22 @@ def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int | str, *, 
         or (data["choices"] is not None and not isinstance(data["choices"], dict))
     ):
         raise ValueError("Invalid plan format, options or state directory.")
+    file_type = filetypes.selection(data.get("file_type", "all"))
     policy = combine(saved, asdict(policy_from(data["policy"], saved=True)))
     remote = drive.normalize(data["drive"]) if data["drive"] is not None else None
-    client = drive.Drive(timeout, exclude=policy.exclude, progress=progress) if remote else None
-    scan = Scanner(state, policy, include_empty=data["include_empty"], jobs=jobs, progress=progress).run(
-        data["roots"], client=client, remote=remote
+    client = (
+        drive.Drive(timeout, exclude=policy.exclude, progress=progress, checkers=checkers, tps=tps)
+        if remote
+        else None
     )
+    scan = Scanner(
+        state,
+        policy,
+        include_empty=data["include_empty"],
+        file_type=file_type,
+        jobs=jobs,
+        progress=progress,
+    ).run(data["roots"], client=client, remote=remote)
     fresh, rows = document(
         state,
         data["roots"],
@@ -260,6 +314,7 @@ def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int | str, *, 
         data["allow_peers"],
         data["choices"],
         scan,
+        file_type=file_type,
     )
     if encode(fresh) != encode(data):
         raise ValueError("The plan has changed. Review a fresh preview before executing.")

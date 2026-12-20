@@ -4,15 +4,17 @@ import hashlib
 import os
 import re
 import stat
+import threading
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
-from itertools import batched, chain, groupby, islice
+from itertools import batched, chain, groupby, islice, zip_longest
 from pathlib import Path
+from queue import Empty, Full, Queue
 
-from . import catalog, media
+from . import catalog, filetypes, media
 from . import filesystem as fs
 from .diagnostics import TRACE, log
 from .model import Entry, Group, Scan
@@ -65,10 +67,13 @@ def group_by_digest(entries: list[Entry], keep: str) -> list[Group]:
     for e in entries:
         if e.sha256:
             strong[e.size, e.sha256].append(e)
-            if e.md5:
-                candidates[e.size, e.md5].add(e.sha256)
         elif e.md5 and e.source == "drive":
             weak[e.size, e.md5].append(e)
+    # Only MD5-only Drive records need the secondary ambiguity index.
+    if weak:
+        for e in entries:
+            if e.sha256 and e.md5 and (e.size, e.md5) in weak:
+                candidates[e.size, e.md5].add(e.sha256)
     result = []
     for (size, md5), bucket in weak.items():
         known = candidates[size, md5]
@@ -165,16 +170,20 @@ class Scanner:
         policy: Policy,
         *,
         include_empty=False,
+        file_type="all",
         jobs="auto",
         cache=False,
         progress=None,
     ):
-        if jobs != "auto" and (type(jobs) is not int or not 1 <= jobs <= 4):
-            raise ValueError("Choose between one and four hashing workers.")
+        if jobs != "auto" and (type(jobs) is not int or jobs not in media.MANUAL_JOBS):
+            raise ValueError("Choose auto or between one and four local workers.")
         self.state = state
         self.policy = policy
         self.empty = include_empty
+        self.file_type = filetypes.selection(file_type)
+        self.types = set(self.file_type.split(","))
         self.jobs = jobs
+        self.worker_limit = media.AUTO_LIMIT if jobs == "auto" else jobs
         self.cache = cache
         self.progress = progress
         self._reset()
@@ -185,9 +194,13 @@ class Scanner:
             indexed=0, skipped=0, local=0, drive=0, peers=0, samples=0, hashed=0, hits=0
         )
         self.warnings = []
+        self.io_errors: Counter[str] = Counter()
 
     def _skip(self, path, error):
-        log.warning("skipped path=%r reason=%r", str(path), error)
+        code = getattr(error, "winerror", None)
+        log.warning("skipped path=%r reason=%r winerror=%s", str(path), error, code)
+        if isinstance(error, OSError):
+            self.io_errors[disk(str(path))] += 1
         self.stats["skipped"] += 1
         if len(self.warnings) < 100:
             self.warnings.append(f"{path}: {error}")
@@ -195,7 +208,10 @@ class Scanner:
     def _size(self, size: int) -> bool:
         return size >= self.policy.min_size and (size > 0 or self.empty)
 
-    def _walk(self, roots):
+    def _accept(self, name):
+        return self.file_type == "all" or filetypes.classify(name) in self.types
+
+    def _walk(self, roots, stop=None):
         directories = []
         seen = set()
         for value in roots:
@@ -206,9 +222,11 @@ class Scanner:
             info = root.lstat()
             if stat.S_ISDIR(info.st_mode):
                 directories.append(root)
-            elif stat.S_ISREG(info.st_mode) and self._size(info.st_size):
+            elif stat.S_ISREG(info.st_mode) and self._size(info.st_size) and self._accept(root.name):
                 yield info.st_size, str(root)
         while directories:
+            if stop is not None and stop.is_set():
+                return
             parent = directories.pop()
             if parent in seen:
                 continue
@@ -219,13 +237,17 @@ class Scanner:
                 # On Windows the directory listing already contains size and attributes.
                 with os.scandir(fs.checked(parent)) as items:
                     for item in items:
+                        if stop is not None and stop.is_set():
+                            return
                         try:
                             info = item.stat(follow_symlinks=False)
                             if fs.unsafe(info):
                                 self._skip(item.path, "Link, placeholder or unsafe attributes")
                                 continue
                             directory = stat.S_ISDIR(info.st_mode)
-                            if not directory and not self._size(info.st_size):
+                            if not directory and (
+                                not self._size(info.st_size) or not self._accept(item.name)
+                            ):
                                 log.log(TRACE, "filtered size=%d path=%r", info.st_size, item.path)
                                 continue
                             if blocked(item.name):
@@ -241,13 +263,60 @@ class Scanner:
             except (OSError, ValueError) as exc:
                 self._skip(parent, exc)
 
-    def _inventory(self, roots):
+    def _volumes(self, roots, stop):
+        """One walker per volume, with backpressure and a single SQLite writer."""
+        volumes = defaultdict(list)
+        for root in roots:
+            volumes[disk(str(root))].append(root)
+        if len(volumes) < 2 or self.jobs == 1:
+            yield from self._walk(roots, stop)
+            return
+        workers = min(len(volumes), self.worker_limit)
+        batches: Queue = Queue(maxsize=2 * workers)
+
+        def produce(paths):
+            walker = Scanner(self.state, self.policy, include_empty=self.empty, file_type=self.file_type)
+            for batch in batched(walker._walk(paths, stop), 512):
+                while not stop.is_set():
+                    try:
+                        batches.put(batch, timeout=0.1)
+                        break
+                    except Full:
+                        continue
+                else:
+                    break
+            return walker.stats["skipped"], walker.warnings, walker.io_errors
+
+        log.info("parallel inventory volumes=%s workers=%d", list(volumes), workers)
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Inventory") as pool:
+            try:
+                futures = [pool.submit(produce, paths) for paths in volumes.values()]
+                while not stop.is_set():
+                    for future in futures:
+                        if future.done() and future.exception() is not None:
+                            future.result()
+                    if all(f.done() for f in futures) and batches.empty():
+                        break
+                    try:
+                        yield from batches.get(timeout=0.1)
+                    except Empty:
+                        continue
+                for future in futures:
+                    skipped, warnings, errors = future.result()
+                    self.stats["skipped"] += skipped
+                    self.io_errors.update(errors)
+                    self.warnings.extend(warnings[: 100 - len(self.warnings)])
+            except BaseException:
+                stop.set()
+                raise
+
+    def _inventory(self, roots, stop):
         if not self.progress or not roots:
-            yield from self._walk(roots)
+            yield from self._volumes(roots, stop)
             return
         self.progress.start("Indexing")
         pending: Counter[str] = Counter()
-        for size, path in self._walk(roots):
+        for size, path in self._volumes(roots, stop):
             key = disk(path)
             pending[key] += 1
             if pending[key] == 128:
@@ -256,27 +325,37 @@ class Scanner:
             yield size, path
         for key, count in pending.items():
             self.progress.advance(key, count)
-        self.progress.finish()
+        self.progress.finish(stopped=stop.is_set())
+
+    def _metadata(self, rows):
+        """Inspect siblings together even when they belong to different size buckets."""
+        for batch in batched(rows, 512):
+            metadata: dict[str, os.stat_result | Exception] = {}
+            for _, siblings in groupby(sorted(name for _, name in batch), key=os.path.dirname):
+                for paths in batched(siblings, 128):
+                    with fs.scan_parents(paths) as pinned:
+                        for name in paths:
+                            try:
+                                metadata[name] = fs.checked(name, pinned=pinned).lstat()
+                            except (OSError, ValueError) as exc:
+                                metadata[name] = exc.with_traceback(None)
+            for size, name in batch:
+                yield size, name, metadata[name]
 
     def _local(self, db, size, paths):
         visited: set[Path] = set()
-        for batch in batched(paths, 256):
-            with fs.scan_parents([name for _, name in batch]) as pinned:
-                checked = list(self._inspect(db, size, batch, visited, pinned))
-            if self.progress and len(checked) != len(batch):
-                kept = {entry.path for entry in checked}
-                for _, name in batch:
-                    if name not in kept:
-                        self.progress.advance(disk(name))
-            yield from checked
-
-    def _inspect(self, db, size, paths, visited, pinned):
-        for _, name in paths:
+        for _, name, st in paths:
             path = Path(name)
             if path in visited:
+                if self.progress:
+                    self.progress.advance(disk(name))
                 continue
             try:
-                st = fs.checked(path, pinned=pinned).lstat()
+                if isinstance(st, Exception):
+                    self._skip(path, st)
+                    if self.progress:
+                        self.progress.advance(disk(name))
+                    continue
                 if fs.unsafe(st) or st.st_size != size or not stat.S_ISREG(st.st_mode):
                     raise ValueError("File changed during inventory")
                 names = {path}
@@ -292,6 +371,8 @@ class Scanner:
                     if len(names) != st.st_nlink or path not in names:
                         raise ValueError("Cannot establish the complete peer set")
                     if any(self.policy.blocked(p, self.state) for p in names):
+                        if self.progress:
+                            self.progress.advance(disk(name))
                         continue
                     covered = all(
                         db.execute(
@@ -322,11 +403,13 @@ class Scanner:
                 )
             except (OSError, ValueError) as exc:
                 self._skip(path, exc)
+                if self.progress:
+                    self.progress.advance(disk(name))
 
     def _candidates(self, db, remote_sizes):
         query = """SELECT files.size,path FROM candidates CROSS JOIN files
                    WHERE files.size=candidates.size ORDER BY candidates.size"""
-        for size, paths in groupby(db.execute(query), key=lambda row: row[0]):
+        for size, paths in groupby(self._metadata(db.execute(query)), key=lambda row: row[0]):
             local = self._local(db, size, paths)
             first = list(islice(local, 2))
             if len(first) > 1 or size in remote_sizes:
@@ -334,12 +417,63 @@ class Scanner:
             elif first and self.progress:
                 self.progress.advance(disk(first[0].path))
 
-    def _remote(self, client, remote):
-        for entry in client.inventory(remote):
-            if self._size(entry.size) and Path(entry.path).suffix.lower() not in self.policy.exclude_ext:
-                yield replace(entry, protected=self.policy.protected(entry.path, cloud=True))
-        for message in client.warnings:
-            self._skip("Drive", message)
+    def _remote(self, client, remote, stop):
+        meter = self.progress.concurrent() if self.progress else None
+        previous = getattr(client, "progress", None)
+        client.progress = meter
+        if meter:
+            meter.start("Google Drive", unit="records")
+        try:
+            entries = []
+            for entry in client.inventory(remote):
+                if stop.is_set():
+                    return []
+                name = entry.path.partition(":")[2].rsplit("/", 1)[-1]
+                if not self._size(entry.size) or not self._accept(name):
+                    continue
+                if self.policy.exclude_ext and Path(name).suffix.lower() in self.policy.exclude_ext:
+                    continue
+                if self.policy.protected(entry.path, cloud=True):
+                    entry = replace(entry, protected=True)
+                entries.append(entry)
+            return entries
+        except BaseException:
+            stop.set()
+            raise
+        finally:
+            client.progress = previous
+            if meter:
+                meter.finish(stopped=stop.is_set())
+
+    @contextmanager
+    def _catalog(self, roots, client, remote):
+        stop = threading.Event()
+        with ExitStack() as stack:
+            pending = None
+            evidence = []
+            if remote and roots and self.jobs != 1:
+                if hasattr(client, "reset_cancellation"):
+                    stack.callback(client.reset_cancellation)
+                pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="Drive"))
+                pending = pool.submit(self._remote, client, remote, stop)
+            elif remote:
+                evidence = self._remote(client, remote, stop)
+            try:
+                paths = stack.enter_context(closing(self._inventory(roots, stop)))
+                db = stack.enter_context(catalog.inventory(paths, self.state))
+                if pending:
+                    evidence = pending.result()
+            except BaseException:
+                stop.set()
+                if pending and not pending.done() and hasattr(client, "cancel_inventory"):
+                    client.cancel_inventory()
+                raise
+            if remote:
+                self.stats["skipped"] += getattr(client, "skipped", len(client.warnings))
+                for warning in client.warnings:
+                    log.warning("Drive: %s", warning)
+                self.warnings = ([f"Drive: {msg}" for msg in client.warnings] + self.warnings)[:100]
+            yield db, evidence
 
     def _tracked_hash(self, entry, cache, pinned):
         key = disk(entry.path)
@@ -359,6 +493,25 @@ class Scanner:
         if consumed < entry.size:
             advance(entry.size - consumed)
         return result
+
+    def _lanes(self, batch):
+        """Split a bounded window by volume, then assign adjacent names to each reader."""
+        volumes = defaultdict(list)
+        for entry in batch:
+            volumes[disk(entry.path)].append(entry)
+        lanes = []
+        for volume, files in volumes.items():
+            files.sort(key=lambda e: e.path)
+            workers = self.jobs
+            if workers == "auto":
+                workers = media.reader_limit(volume, self.limits)
+                if max(e.size for e in files) < 2048:
+                    workers = 1
+            width = (len(files) + workers - 1) // workers
+            lanes.append(batched(files, width))
+            log.debug("read volume=%s files=%d workers=%d", volume, len(files), workers)
+        # Dispatch one reader from every volume before giving a fast disk extras.
+        return [lane for row in zip_longest(*lanes) for lane in row if lane is not None]
 
     def _process(self, entries, quick, cache, stack, pools, *, full_pass=False):
         def work(chunk):
@@ -396,35 +549,26 @@ class Scanner:
                         self.progress.advance(disk(entry.path))
             return results
 
+        def read_lane(lane):
+            results = []
+            for _, siblings in groupby(lane, key=lambda e: os.path.dirname(e.path)):
+                for chunk in batched(siblings, 32):
+                    results.extend(work(chunk))
+            return results
+
         for batch in batched(entries, 256):
-            largest = max(entry.size for entry in batch)
-            n = self.jobs
-            if n == "auto":
-                n = media.workers(batch, self.limits)
-                # These updates are too small for hashlib to release the GIL.
-                if largest < 2048:
-                    n = 1
-            # Keep large full reads independently schedulable across the workers.
-            width = min(32, max(1, len(batch) // n))
-            if not quick and largest > BLOCK:
-                width = 1
-            log.debug(
-                "batch files=%d largest=%d sample=%s full_pass=%s workers=%d chunk=%d",
-                len(batch),
-                largest,
-                quick,
-                full_pass,
-                n,
-                width,
-            )
-            chunks = batched(batch, width)
-            if n == 1:
-                results = map(work, chunks)
+            lanes = self._lanes(batch)
+            limit = self.worker_limit
+            if len(lanes) == 1 or limit == 1:
+                results = map(read_lane, lanes)
             else:
-                if n not in pools:
-                    pools[n] = stack.enter_context(ThreadPoolExecutor(max_workers=n))
-                results = pools[n].map(work, chunks)
-            for entry, result in chain.from_iterable(results):
+                if limit not in pools:
+                    pools[limit] = stack.enter_context(ThreadPoolExecutor(max_workers=limit))
+                results = pools[limit].map(read_lane, lanes)
+            # Restore catalog order for deterministic warnings and downstream grouping.
+            completed = {entry.path: value for entry, value in chain.from_iterable(results)}
+            for entry in batch:
+                result = completed[entry.path]
                 if isinstance(result, Exception):
                     self._skip(entry.path, result)
                 else:
@@ -473,16 +617,10 @@ class Scanner:
         if remote and client is None:
             raise ValueError("A Drive client is required for remote scans.")
         self.policy.guard_state(self.state)
+        log.info("file type=%s", self.file_type)
         log.info(
             "scan started roots=%r remote=%r jobs=%s cache=%s", roots, remote, self.jobs, self.cache
         )
-        if self.progress and remote:
-            self.progress.start("Google Drive", unit="records")
-        evidence = list(self._remote(client, remote)) if remote else []
-        if self.progress and remote:
-            self.progress.finish()
-        self.stats["drive"] = len(evidence)
-        remote_sizes = {e.size for e in evidence}
         cache_file = self.state / "hashes.json"
         cache: dict | None = {} if self.cache else None
         if self.cache and fs.checked(cache_file, missing=True).exists():
@@ -490,7 +628,9 @@ class Scanner:
             if not isinstance(cache, dict):
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
-        with catalog.inventory(self._inventory(roots), self.state) as db, ExitStack() as stack:
+        with self._catalog(roots, client, remote) as (db, evidence), ExitStack() as stack:
+            self.stats["drive"] = len(evidence)
+            remote_sizes = {e.size for e in evidence}
             log.debug("local inventory ready remote_sizes=%d", len(remote_sizes))
             pools: dict[int, ThreadPoolExecutor] = {}
             db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in remote_sizes))
@@ -512,6 +652,13 @@ class Scanner:
         groups = group_by_digest(evidence, self.policy.keep)
         self.stats["groups"] = len(groups)
         self.stats["potential"] = sum(g.potential for g in groups)
+        if self.io_errors and len(self.warnings) >= 100:
+            counts = ", ".join(f"{key} {n:,}" for key, n in sorted(self.io_errors.items()))
+            self.warnings = [
+                f"Incomplete scan. File system errors by volume: {counts}. "
+                "Only the first warnings are shown.",
+                *self.warnings[:99],
+            ]
         if self.cache:
             with locked(self.state):
                 publish(cache_file, encode(refreshed), replace=True)

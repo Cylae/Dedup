@@ -82,15 +82,19 @@ def measure(root: Path, *, copy_to: Path | None = None, progress=None) -> Tree:
                 if info.st_nlink != 1:
                     raise ValueError(f"Link count changed: {path}")
                 if current:
+                    copied = hashlib.sha256()
                     with fs.checked(current, missing=True).open("xb") as target:
-                        shutil.copyfileobj(source, target, length=1024 * 1024)
+                        while block := source.read(1024 * 1024):
+                            target.write(block)
+                            copied.update(block)
                         target.flush()
                         os.fsync(target.fileno())
                         if os.path.samestat(info, os.fstat(target.fileno())):
                             raise ValueError("Source and copy share an identity.")
                     shutil.copystat(path, current, follow_symlinks=False)
-                    source.seek(0)
-                sha = hashlib.file_digest(source, "sha256").hexdigest()
+                    sha = copied.hexdigest()
+                else:
+                    sha = hashlib.file_digest(source, "sha256").hexdigest()
                 record = [relative.as_posix(), "file", info.st_size, sha]
                 files += 1
                 size += info.st_size

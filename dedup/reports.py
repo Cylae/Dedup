@@ -104,6 +104,8 @@ def show(data: dict, *, limit=None):
     if "stats" in data:
         stats = data["stats"]
         print(f"\nDedup  |  {data['command'].replace('-', ' ').title()}  |  Preview")
+        if "file_type" in data:
+            print(f"File types  {data['file_type']}")
         print(
             f"{_count(stats['indexed'], 'file')} indexed   {_count(stats['groups'], 'duplicate group')}   "
             f"{stats['potential']:,} potential bytes   {stats['skipped']:,} skipped"
@@ -134,6 +136,8 @@ def show(data: dict, *, limit=None):
     if "plan" in data:
         rows = data["plan"]["actions"]
         print(f"\nPreview only  {_count(len(rows), 'action')}")
+        if "stats" not in data and "file_type" in data["plan"]:
+            print(f"File types  {data['plan']['file_type']}")
         for row in _visible(rows, limit, "actions"):
             target = row["target"]
             print(f"  {row['action']}  {target['path']}  ({target['size']:,} bytes)")

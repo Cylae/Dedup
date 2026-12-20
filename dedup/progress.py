@@ -56,9 +56,17 @@ class Progress:
         self.lock = threading.Lock()
         self.label = None
         self.width = 0
+        self._console = None
+        self._write_lock = threading.Lock()
 
     def __enter__(self):
         return self
+
+    def concurrent(self):
+        """Keep a separate clock and counter for the concurrent Drive listing."""
+        meter = Progress(self.stream, self.live, self.interval, "total", self.clock)
+        meter._console = self
+        return meter
 
     def __exit__(self, exc_type, *_):
         self.finish(stopped=exc_type is not None)
@@ -131,6 +139,11 @@ class Progress:
         timing = f"ETA {eta}" if not stopped and (total or not final) else ""
         line = f"{label}  {bar}  {quantity}  {timing}  {speed}  elapsed {duration(elapsed)}"
         log.debug("progress %s", line)
+        console = self._console or self
+        with console._write_lock:
+            console._write(line, label, bar, timing, quantity, speed, percent if total else None, final)
+
+    def _write(self, line, label, bar, timing, quantity, speed, percent, final):
         if self.stream is None:
             return
         try:
@@ -139,7 +152,7 @@ class Progress:
                 if len(line) > width:
                     line = f"{label} {bar} {timing} {quantity} {speed}"
                 if len(line) > width:
-                    indicator = f"{percent}%" if total else ""
+                    indicator = f"{percent}%" if percent is not None else ""
                     line = f"{label} {indicator} {timing} {quantity}"
                 line = line[:width]
                 text = "\r" + line.ljust(min(width, self.width))

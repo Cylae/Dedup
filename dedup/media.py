@@ -1,7 +1,9 @@
 """Choose conservative read parallelism from Windows volume properties."""
 
 import os
-from pathlib import Path
+
+AUTO_LIMIT = 8
+MANUAL_JOBS = range(1, 5)
 
 
 def _properties(drive):
@@ -58,9 +60,8 @@ def concurrency(drive: str) -> int:
     return 2 if seek == 0 else 1
 
 
-def workers(entries, limits):
-    drives = {Path(e.path).drive for e in entries}
-    for drive in drives:
-        if drive not in limits:
-            limits[drive] = concurrency(drive)
-    return min(limits[d] for d in drives)
+def reader_limit(volume: str, limits: dict[str, int]) -> int:
+    """Probe each volume at most once per scan, independently of the others."""
+    if volume not in limits:
+        limits[volume] = concurrency(volume)
+    return limits[volume]

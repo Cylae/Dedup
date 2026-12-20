@@ -8,6 +8,7 @@ from importlib.resources import files
 from itertools import batched
 
 from .diagnostics import log
+from .filetypes import BY_EXTENSION, LABELS
 
 PART_SIZE = 2048
 
@@ -36,6 +37,8 @@ def _parts(groups):
 def render(data: dict) -> str:
     """Keep large scans below browser string limits and the full plan in its own file."""
     page = files(__package__).joinpath("explorer.html").read_text(encoding="utf-8")
+    page = page.replace("@@TYPE_LABELS@@", json.dumps(LABELS))
+    page = page.replace("@@EXTENSIONS@@", json.dumps(BY_EXTENSION))
     page = page.replace("@@CSS@@", _digest(page, "style"))
     page = page.replace("@@JS@@", _digest(page, "script"))
     data = data.copy()

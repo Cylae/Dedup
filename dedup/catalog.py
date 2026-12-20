@@ -85,9 +85,11 @@ def sample_totals(db):
 
 def repeated(db, table):
     # Stream only matching keys. The covering index avoids a full in-memory sort.
-    keys = db.execute(f"SELECT size,token FROM {table} GROUP BY size,token HAVING count(*)>1")
-    for key in keys:
-        for (body,) in db.execute(f"SELECT body FROM {table} WHERE size=? AND token=?", key):
-            fields = json.loads(body)
-            fields["peers"] = tuple(fields["peers"])
-            yield Entry(**fields)
+    query = f"""SELECT items.body FROM
+        (SELECT size,token FROM {table} GROUP BY size,token HAVING count(*)>1) AS matches
+        CROSS JOIN {table} AS items
+        WHERE items.size=matches.size AND items.token=matches.token"""
+    for (body,) in db.execute(query):
+        fields = json.loads(body)
+        fields["peers"] = tuple(fields["peers"])
+        yield Entry(**fields)

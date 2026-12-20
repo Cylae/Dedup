@@ -207,6 +207,18 @@ class Terminal(Sandbox):
         self.assertEqual(data["plan"]["policy"]["keep"], "oldest")
         self.assertFalse((self.state / "settings.json").exists())
 
+    def test_selected_families_visible_in_plan_and_apply_previews(self):
+        for name in ("a.mkv", "b.txt", "c.jpg"):
+            self.write(name)
+        path = self.root / "selection.json"
+        created, _ = self.invoke(
+            "plan", self.files, "--type", "text,video", "--min-size", 0, "--summary", "--save", path
+        )
+        rebuilt, _ = self.invoke("apply", path, "--summary")
+        for preview in (created, rebuilt):
+            self.assertEqual(preview.count("File types  video,text"), 1)
+            self.assertIn("Preview only  1 action", preview)
+
     def test_cache_hits_peers_and_forced_silence(self):
         first = self.write("a", bytes(150000))
         (self.files / "alias").hardlink_to(first)
@@ -265,3 +277,20 @@ class Terminal(Sandbox):
         self.assertEqual(json.loads(out)["stats"]["groups"], 1)
         self.assertIn("Google Drive", err)
         self.assertIn("1/1 files", err)
+
+    def test_drive_menu_validates_and_passes_listing_controls(self):
+        fixture = ROOT / "tests" / "fixtures" / "fake_rclone.py"
+        with (
+            patch.object(drive, "_command", return_value=(sys.executable, "-B", "-I", str(fixture))),
+            patch.dict(os.environ, DEDUP_DRIVE_FIXTURE="match"),
+            patch.object(drive, "Drive", wraps=drive.Drive) as client,
+            patch("builtins.input", side_effect=["15", "17", "15", "4", "16", "0", "16", "6", ""]),
+        ):
+            out, err = self.invoke(
+                "scan", "--drive", "archive:Photos", "--min-size", 0, "--customize", "--json"
+            )
+        self.assertEqual(json.loads(out)["stats"]["drive"], 1)
+        self.assertIn("Choose from 1 to 16", err)
+        self.assertIn("Choose from 1 to 20", err)
+        self.assertEqual(client.call_args.kwargs["checkers"], 4)
+        self.assertEqual(client.call_args.kwargs["tps"], 6)

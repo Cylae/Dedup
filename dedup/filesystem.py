@@ -253,34 +253,35 @@ def plain_directory(path: Path) -> bool:
         return False
 
 
-def linkable(a: Path, b: Path) -> bool:
-    """Check metadata eligibility for replacing b with a name for a."""
+def link_profile(path: Path, *, pinned=None):
+    """Collect link constraints once per file in a comparison batch."""
     try:
-        a, b = checked(a), checked(b)
-        first, second = _info(a), _info(b)
-        if (
-            first.st_dev != second.st_dev
-            or first.st_ino == second.st_ino
-            or first.st_nlink >= 1023
-            or second.st_nlink != 1
-            or not _plain(a, first)
-            or not _plain(b, second)
-        ):
-            return False
+        path = checked(path, pinned=pinned)
+        info = _info(path)
+        if info.st_nlink >= 1023 or not _plain(path, info):
+            return None
         if os.name == "nt":
-            return (
-                a.drive.lower() == b.drive.lower()
-                and win32.volume(a) == "NTFS"
-                and not (first.st_file_attributes | second.st_file_attributes) & ~0xA0
-                and win32.security(a) == win32.security(b)
-            )
-        return (first.st_uid, first.st_gid, first.st_mode) == (
-            second.st_uid,
-            second.st_gid,
-            second.st_mode,
-        )
+            if info.st_file_attributes & ~0xA0 or win32.volume(path) != "NTFS":
+                return None
+            return info, (info.st_dev, path.drive.lower(), win32.security(path))
+        return info, (info.st_dev, info.st_uid, info.st_gid, info.st_mode)
     except (OSError, ValueError):
-        return False
+        return None
+
+
+def compatible(first, second) -> bool:
+    return (
+        first is not None
+        and second is not None
+        and first[1] == second[1]
+        and first[0].st_ino != second[0].st_ino
+        and second[0].st_nlink == 1
+    )
+
+
+def linkable(a: Path, b: Path) -> bool:
+    """Live operations always refresh both endpoints."""
+    return compatible(link_profile(a), link_profile(b))
 
 
 @contextmanager

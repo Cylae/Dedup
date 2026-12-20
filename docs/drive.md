@@ -26,6 +26,14 @@ includes ambiguous entries even when one copy had unusable metadata. The
 listing deadline defaults to one hour. Other commands get at most 120 seconds
 each, subject to the same user timeout.
 
+Combined scans overlap one recursive listing with local inventory. The listing
+uses [rclone fast-list](https://rclone.org/drive/#fast-list) and requests pages
+of up to 1,000 items. Tune parallel requests with `--drive-checkers` and the
+transaction rate with `--drive-tps`. Both default to 8. These settings apply
+only to recursive inventory. Live verification still checks the current
+backend and every path component. Type filters run after the full metadata
+listing so an excluded row can still reveal an ambiguous name or object ID.
+
 Review groups marked `md5` especially carefully. A Drive file lacking SHA-256
 may match a copy by size and MD5. A conflicting SHA-256 disqualifies that
 fallback. Keep important originals independently backed up. Plans and reports

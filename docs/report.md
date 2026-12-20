@@ -20,6 +20,12 @@ and `actions.csv` for one-click reviews.
 
 ## Find the copies that matter
 
+Use **All file types** to choose a family. The filter uses the extension of
+every copy and known hardlink. A group can appear under several types.
+Matching groups keep all their copies in the list and the CSV export.
+**Reset filters** returns to the original scan scope. To include files
+omitted at scan time, start a new scan with a broader selection.
+
 1. Check **Scan warnings** if present. The indexed and skipped counts refer to
    the full scan. The dark panel summarizes all matching groups across pages.
 2. Search for a filename, path fragment, ID or digest. A match on any copy or

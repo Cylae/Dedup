@@ -16,6 +16,11 @@ from .diagnostics import TRACE, log
 from .filesystem import checked
 from .model import Entry
 
+CHECKERS = range(1, 17)
+TPS = range(1, 21)
+DEFAULT_CHECKERS = 8
+DEFAULT_TPS = 8
+
 _HASHES = ("--hash", "--hash-type", "SHA-256", "--hash-type", "MD5")
 _OPTIONS = ("--drive-skip-shortcuts=true", "--drive-skip-gdocs=true", "--drive-trashed-only=false")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
@@ -140,13 +145,43 @@ def _entry(path: str, row: dict) -> Entry:
 class Drive:
     """An inventory never grants permission to trash an object."""
 
-    def __init__(self, timeout: int = 3600, *, exclude=(), progress=None):
+    def __init__(
+        self,
+        timeout: int = 3600,
+        *,
+        exclude=(),
+        progress=None,
+        checkers=DEFAULT_CHECKERS,
+        tps=DEFAULT_TPS,
+    ):
         self.progress = progress
         if type(timeout) is not int or not 1 <= timeout <= 86400:
             raise ValueError("Drive timeout must be between 1 and 86400 seconds.")
         self.timeout = timeout
+        if (
+            type(checkers) is not int
+            or checkers not in CHECKERS
+            or type(tps) is not int
+            or tps not in TPS
+        ):
+            raise ValueError("Use 1 to 16 Drive checkers and 1 to 20 requests per second.")
+        self.checkers = checkers
+        self.tps = tps
+        self.skipped = 0
+        self._listing: subprocess.Popen | None = None
+        self._cancelled = threading.Event()
         self.exclude = tuple(checked(path, missing=True) for path in exclude)
         self.warnings: list[str] = []
+
+    def cancel_inventory(self):
+        """Interrupt a blocked metadata pipe when the concurrent local scan fails."""
+        self._cancelled.set()
+        process = self._listing
+        if process is not None and process.poll() is None:
+            process.kill()
+
+    def reset_cancellation(self):
+        self._cancelled.clear()
 
     @contextmanager
     def _run(self, *args: str) -> Iterator[IO[str]]:
@@ -158,17 +193,18 @@ class Drive:
             if not k.upper().startswith("RCLONE_") or k.upper().startswith("RCLONE_CONFIG")
         }
         attempts = "1" if args[0] == "deletefile" else "3"
+        recursive = "--recursive" in args
         command = [
             *_command(self.exclude),
             *args,
             "--rc=false",
-            "--tpslimit=8",
+            f"--tpslimit={self.tps if recursive else DEFAULT_TPS}",
             "--retries",
             attempts,
             "--low-level-retries",
             attempts,
         ]
-        timeout = self.timeout if "--recursive" in args else min(self.timeout, 120)
+        timeout = self.timeout if recursive else min(self.timeout, 120)
         log.debug("rclone start operation=%s timeout=%ds attempts=%s", args[0], timeout, attempts)
         with subprocess.Popen(
             command,
@@ -189,6 +225,10 @@ class Drive:
             timer = threading.Timer(timeout, expire)
             timer.start()
             try:
+                if args[0] in ("lsjson", "listremotes"):
+                    self._listing = process
+                    if self._cancelled.is_set():
+                        raise InterruptedError("Drive inventory cancelled.")
                 if process.stdout is None:
                     raise OSError("Cannot read rclone output.")
                 yield process.stdout
@@ -197,6 +237,7 @@ class Drive:
                 if status:
                     raise OSError(f"rclone {args[0]} exited with status {status}.")
             finally:
+                self._listing = None
                 timer.cancel()
                 if process.poll() is None:
                     process.kill()
@@ -246,6 +287,7 @@ class Drive:
 
     def inventory(self, remote: str) -> list[Entry]:
         self.warnings.clear()
+        self.skipped = 0
         root = normalize(remote)
         self._backend(root)
         prefix = root if root.endswith(":") else root + "/"
@@ -253,7 +295,17 @@ class Drive:
         ids: Counter[str] = Counter()
         candidates = []
         total = 0
-        for row in self._list(root, "--recursive", "--fast-list", "--files-only", *_HASHES):
+        log.info("Drive listing checkers=%d tps=%d", self.checkers, self.tps)
+        for row in self._list(
+            root,
+            "--recursive",
+            "--fast-list",
+            "--files-only",
+            f"--checkers={self.checkers}",
+            "--drive-list-chunk=1000",
+            "--drive-fast-list-bug-fix=true",
+            *_HASHES,
+        ):
             total += 1
             if self.progress:
                 self.progress.advance()
@@ -282,6 +334,7 @@ class Drive:
             "Drive inventory records=%d candidates=%d accepted=%d", total, len(candidates), len(entries)
         )
         if skipped := total - len(entries):
+            self.skipped = skipped
             self.warnings.append(f"Skipped {skipped} ambiguous or incomplete Drive records in {root}.")
         return entries
 

@@ -3,15 +3,17 @@
 import argparse
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
+from . import drive, media
 from . import filesystem as fs
+from .filetypes import LABELS, selection
 from .storage import POLICIES, combine
 
 MODES = ("auto", "always", "plain", "never")
 SCOPES = ("drive", "total")
-JOBS = ("auto", 1, 2, 3, 4)
+JOBS = ("auto", *media.MANUAL_JOBS)
 
 
 def byte_count(value):
@@ -49,7 +51,7 @@ def timeout(value):
 def jobs(value):
     if value == "auto":
         return value
-    if value in ("1", "2", "3", "4"):
+    if value in map(str, media.MANUAL_JOBS):
         return int(value)
     raise argparse.ArgumentTypeError("Choose auto, 1, 2, 3 or 4.")
 
@@ -97,7 +99,7 @@ def customize(args, saved, state, ask):
     options: list[tuple[str, str, str, Callable[[str], Any]]] = [
         ("min_size", "Minimum size", "bytes, KB, KiB, MB, MiB, GB or GiB", byte_count),
         ("keep", "Keep preference", ", ".join(POLICIES), str),
-        ("jobs", "Hash workers", "auto, 1, 2, 3 or 4", jobs),
+        ("jobs", "Local workers", "auto, 1, 2, 3 or 4", jobs),
         ("include_empty", "Include empty files", "yes or no, requires minimum 0", toggle),
         ("cache", "Refresh hash cache", "yes or no", toggle),
         ("protect", "Protect path", "one additional path", str),
@@ -108,7 +110,11 @@ def customize(args, saved, state, ask):
         ("progress_interval", "Refresh seconds", "0.05 to 60", interval),
         ("limit", "Terminal details", "row limit, 0 for summary or all", limit),
     ]
-    choices = {"keep": POLICIES, "progress": MODES, "progress_scope": SCOPES}
+    choices: dict[str, Collection[str | int]] = {
+        "keep": POLICIES,
+        "progress": MODES,
+        "progress_scope": SCOPES,
+    }
     if args.command == "plan":
         from .plan import STRATEGIES
 
@@ -119,6 +125,12 @@ def customize(args, saved, state, ask):
         options.append(("no_open", "Skip browser", "yes or no", toggle))
     if args.drive is not None:
         options.append(("timeout", "Drive timeout", "1 to 86400 seconds", timeout))
+    options.append(("file_type", "File types", ", ".join(LABELS), selection))
+    if args.drive is not None:
+        options.append(("drive_checkers", "Drive parallel requests", "1 to 16", limit))
+        options.append(("drive_tps", "Drive requests/second", "1 to 20", limit))
+        choices["drive_checkers"] = drive.CHECKERS
+        choices["drive_tps"] = drive.TPS
     out("\nDedup  |  Preview settings for this run")
     if not args.paths and args.drive is None:
         while True:

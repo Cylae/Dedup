@@ -18,7 +18,7 @@ Double-clicking `One-Click.cmd` runs `one-click --debug --choose --summary`. Cho
 
 Use `--all-drives` without local paths to discover Windows drive letters automatically. This includes attached fixed and removable disks. Each eligible volume is scanned once. Network drives, virtual cloud mounts, unavailable letters and SUBST aliases are skipped. Saved and per-run exclusions still apply. The report shows the selected roots and warns about skipped letters.
 
-Add `--drive 'gdrive:'` to include the full configured profile, or `--drive 'gdrive:Photos'` for a remote folder. Dedup reads Drive metadata first, then compares the local and remote files together. If no eligible local drive remains or the requested Drive listing fails, the combined run stops without publishing a review. The saved plan records the exact roots, so a later `apply` does not add newly attached disks.
+Add `--drive 'gdrive:'` to include the full configured profile, or `--drive 'gdrive:Photos'` for a remote folder. Dedup normally reads Drive metadata while indexing local volumes, then compares all sources together. If no eligible local drive remains or the requested Drive listing fails, the combined run stops without publishing a review. The saved plan records the exact roots, so a later `apply` does not add newly attached disks.
 
 Every command accepts `--json` for machine-readable output and `--state PATH` for a dedicated local directory. The default is `.dedup` in the working directory. Keep this location private, separate from exclusions, and outside trees you intend to move. Users sharing a state directory share the writer lock.
 
@@ -74,6 +74,20 @@ During indexing and Drive discovery, the total is unknown and the display shows 
 
 These options work with `scan`, `compare`, `plan` and `one-click`.
 
+When a Drive profile is selected, `--customize` also offers the listing timeout, parallel request count and transaction rate. The limits match `--timeout`, `--drive-checkers` and `--drive-tps`. The local worker count is independent of rclone's internal parallelism.
+
+Use `--type video` for videos alone or `--type video,text` for a union of families. The same selection is available in the launcher and `--customize`. The default `all` includes every eligible file. Classification uses the last filename extension, ignoring case. A renamed or ambiguous file can be misclassified. For example, `.ts` is treated as video. Saved plans record the selection and reapply it during verification. Existing plans without a selection keep their original scope.
+
+| Family | Values for `--type` |
+| --- | --- |
+| Media | `video`, `image`, `audio`, `subtitle` |
+| Text and office | `text`, `document`, `spreadsheet`, `presentation`, `ebook`, `mail` |
+| Archives and software | `archive`, `disk`, `app`, `system`, `backup` |
+| Development and design | `code`, `data`, `config`, `web`, `design`, `font` |
+| Remaining names | `none` for names without a suffix, `other` for unrecognized extensions |
+
+Type selection runs before candidate matching and local content reads. It still visits directories. Exclusions and size rules remain in effect. A known hardlink with a name outside the selection can prevent the file from being eligible for cleanup.
+
 | Option | Effect |
 | --- | --- |
 | `--min-size SIZE` | Inclusive lower bound. Use whole bytes or an integer followed by KB, MB, GB, TB (decimal) or KiB, MiB, GiB, TiB (binary). Default 1 MiB except for one-click with fresh settings. |
@@ -83,7 +97,9 @@ These options work with `scan`, `compare`, `plan` and `one-click`.
 | `--exclude PATH` | Skip a local path or subtree completely. Repeat for additional mirrors and sync roots. |
 | `--exclude-ext EXT` | Skip the last suffix case-insensitively. Repeat as needed. `tmp` and `.TMP` are equivalent. |
 | `--allow-peers` | Allow quarantine of **all** names of a hardlinked target when every name is in scope. |
-| `--jobs auto` or `--jobs 1` through `--jobs 4` | Automatic by default. Use one worker for rotational or unknown storage, two for detected nonrotational storage and four for NVMe. Mixed batches use the lowest limit. Batches containing only files under 2 KiB run in the calling thread. A number overrides both choices. |
+| `--jobs auto` or `--jobs 1` through `--jobs 4` | Automatic mode uses up to eight local workers in total. Each volume uses one reader for rotational or unknown storage, two for nonrotational storage and four for NVMe. Batches under 2 KiB per file use one reader per volume. A fixed number sets the total local limit and overrides device detection. Use 1 to serialize local and Drive inventories. |
+| `--drive-checkers N` | Parallel listing requests within the recursive rclone scan, 1 to 16, default 8. |
+| `--drive-tps N` | Transaction rate limit for the recursive rclone listing, 1 to 20 per second, default 8. Lower this if the account is throttled. |
 | `--cache` | Read and refresh the digest cache in the state directory. A regular scan without this flag ignores the cache. |
 | `--drive REMOTE` | Add one direct Google Drive profile and optional folder. See [Drive setup](drive.md). |
 | `--timeout SECONDS` | Drive listing deadline from 1 through 86400. Default 3600. |
