@@ -1,6 +1,10 @@
 # Windows validation report
 
-This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 153 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 169 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+
+## Terminal validation
+
+The same 101,000-file NTFS inventory returned identical scan objects with progress disabled, grouped by drive and combined. Each run found 101 groups, hashed 202 files and skipped none. These were single runs with a warm filesystem cache. Separate tests simulate two volumes and a narrow terminal, verify phase ETAs with a controlled clock and compare JSON output with and without progress. Tests also cover menu cancellation, cache hits, hardlink peers, interrupted work and recovery IDs. A storage audit now checks all requested report names before starting probes or writing the first file.
 
 ## Findings and regression coverage
 

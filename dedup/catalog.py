@@ -73,7 +73,7 @@ def store(db, table, entry, token):
 
 def sample_totals(db):
     # A match can span drives. Count each matching file on its own volume.
-    totals = Counter()
+    totals: Counter[str] = Counter()
     for size, drive in db.execute("""
         SELECT size, volume FROM samples AS s
         WHERE EXISTS (SELECT 1 FROM samples AS t

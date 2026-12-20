@@ -16,6 +16,13 @@ from tests.support import ROOT, Sandbox
 
 
 class Meter(unittest.TestCase):
+    def test_phase_completed_in_one_clock_tick_has_no_remaining_time(self):
+        stream = io.StringIO()
+        with Progress(stream, False, 1, "total", lambda: 0) as meter:
+            meter.start("Hashing", {"": 4096}, "bytes")
+            meter.advance(amount=4096)
+        self.assertIn("ETA 00:00", stream.getvalue().splitlines()[-1])
+
     def test_rate_eta_and_drive_totals(self):
         stream = io.StringIO()
         now = [0]
@@ -80,6 +87,8 @@ class Meter(unittest.TestCase):
             ("--min-size", "1.5MB"),
             ("--min-size", "5iB"),
             ("--jobs", "5"),
+            ("--timeout", "0"),
+            ("--timeout", "86401"),
         ):
             with (
                 self.subTest(option=option, value=value),
@@ -90,6 +99,34 @@ class Meter(unittest.TestCase):
 
 
 class Terminal(Sandbox):
+    def test_invalid_audit_outputs_cannot_leave_partial_reports(self):
+        first = self.root / "first.json"
+        existing = self.write("occupied.txt")
+        for second in (first, self.root / "invalid.csv", existing):
+            with self.subTest(second=second), patch("dedup.audit.audit") as probe:
+                self.cli("audit", self.files, "--report", first, "--report", second, error=True)
+                probe.assert_not_called()
+                self.assertFalse(first.exists())
+                self.assertEqual(existing.read_bytes(), b"duplicate")
+
+    def test_menu_prompts_for_scope_and_recovers_from_invalid_exclusions(self):
+        self.write("matched.txt")
+        self.write("other.txt")
+        self.write("third.tmp")
+        answers = [str(self.files), "8", "bad.ext", "8", "tmp", "7", str(self.state), ""]
+        with patch("builtins.input", side_effect=answers):
+            out, err = self.invoke("scan", "--customize", "--min-size", "0", "--json")
+        self.assertIn("Expected a single extension", err)
+        self.assertIn("State and excluded directories", err)
+        self.assertEqual(json.loads(out)["stats"]["indexed"], 2)
+        self.assertFalse(self.state.exists())
+
+    def test_menu_without_scope_cancels_on_blank(self):
+        with patch("builtins.input", return_value=""):
+            out, _ = self.invoke("scan", "--customize")
+        self.assertIn("Cancelled", out)
+        self.assertFalse(self.state.exists())
+
     def invoke(self, *args, tty=False):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err), patch.object(err, "isatty", return_value=tty):

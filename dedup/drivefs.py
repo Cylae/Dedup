@@ -3,11 +3,12 @@
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 
 from . import filesystem as fs
 
-if os.name == "nt":
+if sys.platform == "win32":
     import winreg
 
     from .win32 import process_names

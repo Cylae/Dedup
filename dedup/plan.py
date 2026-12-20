@@ -2,6 +2,7 @@
 
 import hashlib
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -43,7 +44,7 @@ def actions(
         raise ValueError("Unknown cleanup strategy.")
     plan = []
     for group in groups:
-        members = group.entries
+        members: Sequence[Entry] = group.entries
         if choices is not None:
             choice = choices.get(group.id)
             if choice is None:
@@ -64,7 +65,7 @@ def actions(
                 raise ValueError("Reviewed paths have changed or conflict.")
             members = [by_path[choice["keep"]], *(by_path[p] for p in selected)]
 
-        batches = [members]
+        batches: Iterable[Sequence[Entry]] = [members]
         if strategy == "hardlink" and choices is None:
             volumes = defaultdict(list)
             for entry in members:
@@ -121,7 +122,7 @@ def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[di
 
 def review(groups, strategy, allow_peers, ask=input, show=print):
     """Persist explicit path choices so a re-scan cannot substitute a different target."""
-    choices = {}
+    choices: dict[str, dict] = {}
     for index, group in enumerate(groups, 1):
         show(f"\nGroup {index}/{len(groups)} · {group.evidence} · {group.entries[0].size:,} bytes each")
         for n, entry in enumerate(group.entries, 1):

@@ -3,11 +3,12 @@
 import os
 import re
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
+from io import BufferedReader
 from pathlib import Path
-from typing import BinaryIO
 
 if os.name == "nt":
     import winreg
@@ -285,12 +286,12 @@ def scan_parents(names):
 
 
 @contextmanager
-def lease(path: Path, *, movable: bool = False, pinned=None) -> Iterator[BinaryIO]:
+def lease(path: Path, *, movable: bool = False, pinned=None) -> Iterator[BufferedReader]:
     """Deny concurrent writes on Windows. POSIX locks are advisory."""
     path = checked(path, pinned=pinned)
     if not stat.S_ISREG(_info(path).st_mode):
         raise ValueError(f"Expected an ordinary file: {path}")
-    if os.name == "nt":
+    if sys.platform == "win32":
         with win32.reader(path, movable=movable, pinned=pinned) as stream:
             yield stream
         return
@@ -355,7 +356,7 @@ def discard(path: Path) -> None:
 def writer_lock(directory: Path) -> Iterator[None]:
     """Acquire a nonblocking writer lock. Never truncate or unlink the marker."""
     path = checked(checked(directory) / "writer.lock", missing=True)
-    if os.name == "nt":
+    if sys.platform == "win32":
         manager = win32.reader(path, lock=True)
     else:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -364,6 +365,6 @@ def writer_lock(directory: Path) -> Iterator[None]:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError(f"Invalid writer lock: {path}")
-        if os.name != "nt":
+        if sys.platform != "win32":
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield

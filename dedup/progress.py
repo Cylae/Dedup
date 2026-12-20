@@ -30,14 +30,16 @@ def disk(path):
 
 def display(args):
     mode = getattr(args, "progress", "never")
+    if mode == "never" or sys.stderr is None or sys.stderr.closed:
+        return nullcontext()
     tty = sys.stderr.isatty()
-    if mode == "never" or (mode == "auto" and (args.json or not tty)):
+    if mode == "auto" and (args.json or not tty):
         return nullcontext()
     return Progress(sys.stderr, tty and mode != "plain", args.progress_interval, args.progress_scope)
 
 
 class Progress:
-    def __init__(self, stream, live, interval, scope, clock=time.monotonic):
+    def __init__(self, stream, live, interval, scope, clock=time.perf_counter):
         self.stream = stream
         self.live = live
         self.interval = interval
@@ -58,7 +60,7 @@ class Progress:
         self.label = label
         self.totals = totals or {}
         self.unit = unit
-        self.done = Counter()
+        self.done: Counter[str] = Counter()
         self.started = self.clock()
         self.next_update = self.started + self.interval
         self._draw("", self.started, False)
@@ -90,7 +92,7 @@ class Progress:
         self.finish()
 
     def _draw(self, key, now, final, stopped=False):
-        if self.stream is None:
+        if self.stream is None or self.label is None:
             return
         if self.scope == "total" or "" in self.totals:
             key = ""
@@ -111,7 +113,10 @@ class Progress:
             percent = min(100, count * 100 // total)
             filled = percent // 5
             bar = f"[{'#' * filled}{'-' * (20 - filled)}] {percent:3}%"
-            eta = duration(math.ceil(max(0, total - count) / rate)) if rate else "--:--"
+            if count >= total:
+                eta = "00:00"
+            else:
+                eta = duration(math.ceil((total - count) / rate)) if rate else "--:--"
         else:
             bar = "[...]"
             eta = "--:--"

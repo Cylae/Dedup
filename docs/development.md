@@ -7,6 +7,7 @@ Use Python 3.12 or later and run from the project root. Local file operations ar
 | Area | Responsibility |
 | --- | --- |
 | `dedup/__main__.py`, `One-Click.cmd` | Arguments, execution gates, folder picker and review bundle |
+| `options.py`, `progress.py` | Interactive scan settings, size parsing, stderr progress and phase estimates |
 | `model.py`, `scan.py`, `plan.py` | Evidence, candidate filtering, digest grouping, strategies, interactive choices and plan reconstruction |
 | `catalog.py`, `media.py` | Temporary SQLite index and Windows storage detection |
 | `storage.py`, `filesystem.py`, `win32.py` | Policy validation, strict JSON, file publication, safe paths, handles and locks |
@@ -31,6 +32,7 @@ The suite uses the standard library. If Node.js is available, a small in-memory 
 ```powershell
 ruff check --no-cache
 ruff format --check --no-cache
+mypy --cache-dir .work/mypy --check-untyped-defs dedup
 ```
 
 The build script normalizes line endings and archive metadata, checks the Python sources and includes the offline HTML resource. It publishes only inside the checkout. The build tests compare two archive byte streams, verify the member list and run an isolated copy with a working directory separate from the sources. The generated archive is ignored by Git.

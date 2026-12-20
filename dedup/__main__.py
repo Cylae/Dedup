@@ -7,6 +7,7 @@ import webbrowser
 from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from . import __version__, audit, drive, execute, options, plan, progress, reports, trees
@@ -44,7 +45,12 @@ def _workers(parser):
         default="auto",
         help="Automatic storage detection or a fixed worker count",
     )
-    parser.add_argument("--timeout", type=int, default=3600, help="Drive listing deadline in seconds")
+    parser.add_argument(
+        "--timeout",
+        type=options.timeout,
+        default=3600,
+        help="Drive listing deadline in seconds (1 to 86400, default 3600)",
+    )
 
 
 def parser():
@@ -189,7 +195,7 @@ def _scan(args, state, saved):
             args.paths = ["."]
         if args.min_size is None and not (state / "settings.json").exists():
             args.min_size = 0
-    if args.customize and not options.customize(args, saved, _ask):
+    if args.customize and not options.customize(args, saved, state, _ask):
         return {"cancelled": True}
     policy = combine(saved, _changes(args))
     remote = drive.normalize(args.drive) if args.drive is not None else None
@@ -198,7 +204,7 @@ def _scan(args, state, saved):
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         folder = fs.checked(state / "reviews" / f"{stamp}-{uuid4().hex[:8]}", missing=True)
         outputs = [folder / "report.html", folder / "actions.csv"]
-        save = folder / "plan.json"
+        save: Path | None = folder / "plan.json"
     else:
         outputs = [policy.output(p, state) for p in args.report]
         save = getattr(args, "save", None)
@@ -334,11 +340,13 @@ def dispatch(args):
             if cmd == "drivefs":
                 return trees.drive_caches(args.root, state, saved, execute=live, progress=meter)
         if cmd == "audit":
+            outputs = [saved.output(output, state) for output in args.report]
+            if len(set(outputs)) != len(outputs) or any(p.exists() for p in outputs):
+                raise ValueError("Each audit report needs a distinct new file path.")
+            if any(p.suffix.lower() not in (".txt", ".json") for p in outputs):
+                raise ValueError("Use .txt or .json for a storage audit.")
             report = audit.audit(args.paths, hardware=args.hardware, smart=args.smart)
-            for output in args.report:
-                path = saved.output(output, state)
-                if path.suffix.lower() not in (".txt", ".json"):
-                    raise ValueError("Use .txt or .json for a storage audit.")
+            for path in outputs:
                 content = (
                     audit.to_text(report).encode()
                     if path.suffix.lower() == ".txt"

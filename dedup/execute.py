@@ -48,7 +48,7 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool)
     targets = {r.target.key for r in rows}
     if len(targets) != len(rows) or targets.intersection(r.survivor.key for r in rows):
         raise ValueError("Repeated target or a survivor is also a target.")
-    capacity = Counter()
+    capacity: Counter[tuple[str, str]] = Counter()
     for row in rows:
         a, b = row.survivor, row.target
         if not matches(a, b) or b.protected or not b.covered:
@@ -110,7 +110,7 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
     validate(rows, policy, state, allow_peers)
     if not rows:
         return {"completed": 0, "journal": None}
-    additions = defaultdict(set)
+    additions: defaultdict[tuple[str, str], set[Path]] = defaultdict(set)
     # Retain exactly one Windows survivor lease. It denies writes and deletes through
     # every name of the file. POSIX advisory locks and Drive metadata need fresh reads.
     held = None

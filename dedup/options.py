@@ -3,8 +3,11 @@
 import argparse
 import re
 import sys
+from collections.abc import Callable
+from typing import Any
 
-from .storage import POLICIES
+from . import filesystem as fs
+from .storage import POLICIES, combine
 
 MODES = ("auto", "always", "plain", "never")
 SCOPES = ("drive", "total")
@@ -34,6 +37,13 @@ def limit(value):
     if not value.isascii() or not value.isdigit():
         raise argparse.ArgumentTypeError("Use a nonnegative integer.")
     return int(value)
+
+
+def timeout(value):
+    seconds = limit(value)
+    if 1 <= seconds <= 86400:
+        return seconds
+    raise argparse.ArgumentTypeError("Choose a timeout from 1 to 86400 seconds.")
 
 
 def jobs(value):
@@ -73,7 +83,7 @@ def add_display(parser, *, details=False):
         parser.set_defaults(progress_scope="total")
 
 
-def customize(args, saved, ask):
+def customize(args, saved, state, ask):
     """Edit this preview only. Preserve saved protections and all execution gates."""
 
     def out(line):
@@ -84,7 +94,7 @@ def customize(args, saved, ask):
             raise ValueError("Choose yes or no.")
         return value.lower() == "yes"
 
-    options = [
+    options: list[tuple[str, str, str, Callable[[str], Any]]] = [
         ("min_size", "Minimum size", "bytes, KB, KiB, MB, MiB, GB or GiB", byte_count),
         ("keep", "Keep preference", ", ".join(POLICIES), str),
         ("jobs", "Hash workers", "auto, 1, 2, 3 or 4", jobs),
@@ -103,10 +113,23 @@ def customize(args, saved, ask):
         from .plan import STRATEGIES
 
         options.append(("strategy", "Plan strategy", ", ".join(STRATEGIES), str))
+        options.append(("review", "Review each group", "yes or no", toggle))
         choices["strategy"] = STRATEGIES
     if args.command == "one-click":
         options.append(("no_open", "Skip browser", "yes or no", toggle))
+    if args.drive is not None:
+        options.append(("timeout", "Drive timeout", "1 to 86400 seconds", timeout))
     out("\nDedup  |  Preview settings for this run")
+    if not args.paths and args.drive is None:
+        while True:
+            path = ask("File or folder to scan (blank to cancel) > ").strip()
+            if not path:
+                return False
+            try:
+                args.paths = [str(fs.checked(path))]
+                break
+            except (OSError, ValueError) as exc:
+                out(str(exc))
     out("Scope  " + "  ".join([*args.paths, *([args.drive] if args.drive else [])]))
     while True:
         for i, (key, label, _, _) in enumerate(options, 1):
@@ -136,12 +159,13 @@ def customize(args, saved, ask):
             value = None if key == "limit" and raw == "all" else parse(raw)
             if key in choices and value not in choices[key]:
                 raise ValueError(f"Choose from {hint}.")
-            if key == "min_size" and not 0 <= value < 2**63:
+            if key == "min_size" and not (isinstance(value, int) and 0 <= value < 2**63):
                 raise ValueError("Choose a nonnegative byte count below 2^63.")
             if key in ("protect", "exclude", "exclude_ext"):
                 value = [*(getattr(args, key) or []), value]
+                combine(saved, {key: value}).guard_state(state)
             if key == "limit":
                 args.summary = False
             setattr(args, key, value)
-        except (ValueError, argparse.ArgumentTypeError) as exc:
+        except (OSError, ValueError, argparse.ArgumentTypeError) as exc:
             out(str(exc))

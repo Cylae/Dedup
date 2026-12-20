@@ -104,7 +104,8 @@ def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None, advance=No
         assert_current(entry, path, check_links=True)
         changed = fs.change_ns(path) if cache is not None and not quick else 0
         key = f"{entry.identity}:{entry.size}:{entry.mtime_ns}:{changed}"
-        cached = cache.get(key) if changed else None
+        cached = cache.get(key) if changed and cache is not None else None
+        value: str | tuple[str, str]
         if quick:
             first = stream.read(WINDOW)
             stream.seek(-WINDOW, os.SEEK_END)
@@ -116,7 +117,7 @@ def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None, advance=No
             and re.fullmatch("[0-9a-f]{64}", cached[0])
             and re.fullmatch("[0-9a-f]{32}", cached[1])
         ):
-            value = tuple(cached)
+            value = (cached[0], cached[1])
         else:
             cached = None
             value = hashes(stream, advance) if advance else hashes(stream)
@@ -204,11 +205,11 @@ class Scanner:
                 self._skip(parent, exc)
 
     def _inventory(self, roots):
-        if not self.progress:
+        if not self.progress or not roots:
             yield from self._walk(roots)
             return
         self.progress.start("Indexing")
-        pending = Counter()
+        pending: Counter[str] = Counter()
         for size, path in self._walk(roots):
             key = disk(path)
             pending[key] += 1
@@ -221,7 +222,7 @@ class Scanner:
         self.progress.finish()
 
     def _local(self, db, size, paths):
-        visited = set()
+        visited: set[Path] = set()
         for batch in batched(paths, 256):
             with fs.scan_parents([name for _, name in batch]) as pinned:
                 checked = list(self._inspect(db, size, batch, visited, pinned))
@@ -407,14 +408,14 @@ class Scanner:
         self.stats["drive"] = len(evidence)
         remote_sizes = {e.size for e in evidence}
         cache_file = self.state / "hashes.json"
-        cache = {} if self.cache else None
+        cache: dict | None = {} if self.cache else None
         if self.cache and fs.checked(cache_file, missing=True).exists():
             cache = read_json(cache_file)
             if not isinstance(cache, dict):
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
         with catalog.inventory(self._inventory(roots), self.state) as db, ExitStack() as stack:
-            pools = {}
+            pools: dict[int, ThreadPoolExecutor] = {}
             db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in remote_sizes))
             self.stats["local"] = db.execute(
                 "SELECT count(*) FROM files WHERE size NOT IN (SELECT size FROM candidates)"

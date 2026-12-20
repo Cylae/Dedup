@@ -26,6 +26,17 @@ Each run creates a separate directory under `.dedup\reviews` with three files.
 
 These files contain private paths. Keep them on a trusted local volume. A shortlist changes only what you see and export in the browser.
 
+## Customize a scan
+
+Run the first command for a folder picker and an English settings menu. Choose a number to change a setting, press Enter to scan, or enter `q` to cancel. The second command previews two folders with a combined progress bar and prints up to ten groups.
+
+```powershell
+.\One-Click.cmd --pick --customize
+python -m dedup scan D:\Photos E:\Archive --min-size 512KiB --progress-scope total --limit 10
+```
+
+Interactive terminals show the active drive by default. Indexing counts eligible names. Once Dedup knows the amount of work, it shows a percentage, throughput and an estimated time remaining for that phase. Use [terminal controls](docs/commands.md#terminal-controls) to change the refresh rate, log progress or hide details.
+
 ## First run without personal files
 
 Run the [sample](examples/preview.py) to create and scan three small files inside this checkout. It protects the original, prints the proposed action and removes its temporary data on exit.

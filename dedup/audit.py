@@ -190,7 +190,7 @@ def _smart(warnings: list[str]) -> dict:
 
 def audit(paths: list[str], *, hardware: bool = False, smart: bool = False) -> dict:
     """Collect capacities once per device. The optional probes never request elevation."""
-    volumes = {}
+    volumes: dict[tuple[str, int], dict] = {}
     for value in paths or ["."]:
         path = checked(value)
         device = path.stat().st_dev
@@ -212,7 +212,7 @@ def audit(paths: list[str], *, hardware: bool = False, smart: bool = False) -> d
             }
         if str(path) not in volumes[key]["paths"]:
             volumes[key]["paths"].append(str(path))
-    report = {
+    report: dict = {
         "format": "dedup-audit-1",
         "captured_utc": datetime.now(UTC).isoformat(),
         "platform": sys.platform,

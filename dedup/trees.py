@@ -189,7 +189,7 @@ def drive_caches(root, state: Path, policy: Policy, *, execute=False, progress=N
     if execute and root is not None:
         raise ValueError("An explicit DriveFS root is only for inspection.")
     paths = drivefs.discover() if root is None else drivefs.caches(fs.checked(root))
-    result = {"dry_run": not execute, "caches": [], "journal": None}
+    result: dict = {"dry_run": not execute, "caches": [], "journal": None}
     for path in progress.track("Inspecting", paths, "caches") if progress else paths:
         _guard(path, state, policy, cache=True)
         if execute:

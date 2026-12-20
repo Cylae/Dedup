@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TextIO
+from typing import IO
 
 from .filesystem import checked
 from .model import Entry
@@ -75,7 +75,7 @@ def _unique(pairs: list[tuple]) -> dict:
     return result
 
 
-def _rows(stream: TextIO) -> Iterator[dict]:
+def _rows(stream: IO[str]) -> Iterator[dict]:
     """Consume rclone's one-object-per-line JSON array without buffering it."""
     lines = (line.strip() for line in stream if line.strip())
     first = next(lines, None)
@@ -148,7 +148,7 @@ class Drive:
         self.warnings: list[str] = []
 
     @contextmanager
-    def _run(self, *args: str) -> Iterator[TextIO]:
+    def _run(self, *args: str) -> Iterator[IO[str]]:
         # Prevent ambient filters or logging options from changing which files
         # appear in the uniqueness check or redirecting a response to disk.
         env = {
@@ -187,6 +187,8 @@ class Drive:
             timer = threading.Timer(timeout, expire)
             timer.start()
             try:
+                if process.stdout is None:
+                    raise OSError("Cannot read rclone output.")
                 yield process.stdout
                 status = process.wait()
                 if status:
@@ -223,7 +225,8 @@ class Drive:
         root = normalize(remote)
         self._backend(root)
         prefix = root if root.endswith(":") else root + "/"
-        names, ids = Counter(), Counter()
+        names: Counter[str] = Counter()
+        ids: Counter[str] = Counter()
         candidates = []
         total = 0
         for row in self._list(root, "--recursive", "--fast-list", "--files-only", *_HASHES):

@@ -74,7 +74,7 @@ class Journal:
 
 def read(path: Path) -> list[dict]:
     """Ignore only an incomplete final line. A completed corrupt record stops all recovery."""
-    records = {}
+    records: dict[str, dict] = {}
     pending = None
     with fs.lease(single(path)) as stream:
         for line in stream:

@@ -14,13 +14,39 @@ The local arguments can be files or directories. A Drive-only command needs just
 
 Every command accepts `--json` for machine-readable output and `--state PATH` for a dedicated local directory. The default is `.dedup` in the working directory. Keep this location private, separate from exclusions, and outside trees you intend to move. Users sharing a state directory share the writer lock.
 
-### Scan options
+## Terminal controls
+
+```powershell
+python -m dedup scan --customize
+python -m dedup one-click --pick --customize
+python -m dedup plan D:\Photos E:\Archive --min-size 2MiB --progress-scope drive --progress-interval 0.5 --limit 20
+python -m dedup scan D:\Photos --progress plain --json 2> progress.log > result.json
+```
+
+`--customize` opens an English menu for `scan`, `compare`, `plan` and `one-click`. If a regular scan lacks a scope, the menu prompts for a path. One-click keeps its current-directory default. Choose an option number, type the new value, then press Enter at the menu to begin. Enter `q` to cancel before scanning. The menu edits this run only. Saved protections and exclusions stay in effect. See [Save defaults](#save-defaults) to change future runs.
+
+| Control | Behavior |
+| --- | --- |
+| `--progress auto` | Default. Update one line on an interactive stderr stream. Stay silent with `--json` or redirected stderr. |
+| `--progress always` | Show progress even with JSON. Use separate lines when stderr is redirected. |
+| `--progress plain` | Write a line for each update, suitable for logs. |
+| `--progress never` | Disable progress. Warnings and explicit prompts remain visible. |
+| `--progress-interval SECONDS` | Update at most once per interval during a phase. Default 0.25, range 0.05 to 60. Phase starts and ends always print when enabled. |
+| `--progress-scope drive` | Show the active Windows drive and finish each scan phase with a line per participating drive. Non-Windows local paths share a single label. |
+| `--progress-scope total` | Combine drives in a single phase estimate. |
+| `--limit N` or `--summary` | Limit or hide terminal detail rows. JSON, saved reports, plans and execution scope stay complete. Review the full plan before approving it. |
+
+The scan commands and `apply` accept these controls. `restore`, `migrate` and `drivefs` accept the progress mode and interval. Progress goes to stderr. Use `--json` for structured results on stdout.
+
+During indexing and Drive discovery, the total is unknown and the display shows `ETA --:--`. Checking counts candidate names, including names later skipped or collapsed into hardlink peers. Hashing counts logical bytes for matching samples, including bytes resolved by cache hits or skipped after an error. Rates and ETAs use the current phase's elapsed time. They can fluctuate with file sizes and competing I/O. A full bar means this phase has processed its queue. Check the final warnings and skipped count.
+
+## Scan options
 
 These options work with `scan`, `compare`, `plan` and `one-click`.
 
 | Option | Effect |
 | --- | --- |
-| `--min-size BYTES` | Inclusive lower bound. Default 1048576 except for one-click with fresh settings. |
+| `--min-size SIZE` | Inclusive lower bound. Use whole bytes or an integer followed by KB, MB, GB, TB (decimal) or KiB, MiB, GiB, TiB (binary). Default 1 MiB except for one-click with fresh settings. |
 | `--include-empty` | Include zero-byte entries if the minimum permits. |
 | `--keep local\|drive\|oldest\|newest\|shortest` | Choose the survivor after giving priority to protected copies. Default `local`. Ties use older modification time, shorter path and then path order. |
 | `--protect PATH` | Protect a local file, tree, Drive file or remote folder. Repeat for more paths. Any protected hardlink name protects the file. |

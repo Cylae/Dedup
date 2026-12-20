@@ -53,7 +53,7 @@ def export(path: Path, data: dict):
                 ),
             )
         elif data["command"] == "compare":
-            keys = ("strategy", "actions", "hardlink", "quarantine", "trash", "bytes")
+            keys: tuple[str, ...] = ("strategy", "actions", "hardlink", "quarantine", "trash", "bytes")
             content = _csv(keys, ([row[k] for k in keys] for row in data["comparison"]))
         else:
             keys = (
@@ -124,7 +124,7 @@ def show(data: dict, *, limit=None):
                 if entry["links"] > 1:
                     flags += f"  [{entry['links']} links]"
                 print(f"  {mark}  {entry['path']}{flags}")
-    if data.get("command") == "compare":
+    if data.get("command") == "compare" and limit != 0:
         print(f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Logical bytes':>16}")
         for row in _visible(data["comparison"], limit, "strategies"):
             print(
