@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import tempfile
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import fields
 from itertools import batched
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from . import filesystem as fs
 from .model import Entry
+from .progress import disk as volume
 
 MEMORY_LIMIT = 32768
 _ENTRY_FIELDS = tuple(field.name for field in fields(Entry))
@@ -51,7 +53,7 @@ def inventory(paths, state: Path):
         db.executescript("""
             CREATE TABLE candidates(size INTEGER PRIMARY KEY);
             INSERT INTO candidates SELECT size FROM files GROUP BY size HAVING count(*)>1;
-            CREATE TABLE samples(size INTEGER, token TEXT, body TEXT);
+            CREATE TABLE samples(size INTEGER, token TEXT, body TEXT, volume TEXT);
             CREATE INDEX sample_key ON samples(size, token);
             CREATE TABLE digests(size INTEGER, token TEXT, body TEXT);
             CREATE INDEX digest_key ON digests(size, token);
@@ -62,10 +64,23 @@ def inventory(paths, state: Path):
 def store(db, table, entry, token):
     # Entry is immutable. Avoid recursively copying every field before encoding.
     body = {name: getattr(entry, name) for name in _ENTRY_FIELDS}
-    db.execute(
-        f"INSERT INTO {table} VALUES (?,?,?)",
-        (entry.size, token, json.dumps(body, separators=(",", ":"))),
-    )
+    row = (entry.size, token, json.dumps(body, separators=(",", ":")))
+    if table == "samples":
+        db.execute("INSERT INTO samples VALUES (?,?,?,?)", (*row, volume(entry.path)))
+    else:
+        db.execute("INSERT INTO digests VALUES (?,?,?)", row)
+
+
+def sample_totals(db):
+    # A match can span drives. Count each matching file on its own volume.
+    totals = Counter()
+    for size, drive in db.execute("""
+        SELECT size, volume FROM samples AS s
+        WHERE EXISTS (SELECT 1 FROM samples AS t
+          WHERE t.size=s.size AND t.token=s.token AND t.rowid<>s.rowid)
+    """):
+        totals[drive] += size
+    return totals
 
 
 def repeated(db, table):

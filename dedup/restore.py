@@ -90,7 +90,9 @@ def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
     return result
 
 
-def restore(path: Path, state: Path, policy: Policy, *, ids=None, alternate=None, execute=False):
+def restore(
+    path: Path, state: Path, policy: Policy, *, ids=None, alternate=None, execute=False, progress=None
+):
     path = fs.checked(path)
     if path.parent != state / "sessions" or path.suffix != ".jsonl":
         raise ValueError("Choose a journal in the active state's sessions directory.")
@@ -105,13 +107,14 @@ def restore(path: Path, state: Path, policy: Policy, *, ids=None, alternate=None
         rows = [r for r in rows if r["id"] in ids]
     if alternate is not None and (not ids or len(ids) != 1 or rows[0]["action"] in DIRECTORY):
         raise ValueError("--to needs one explicit file --id.")
-    preview = [_inspect(row, state, policy, alternate, None) for row in rows]
+    checking = progress.track("Verifying", rows) if progress else rows
+    preview = [_inspect(row, state, policy, alternate, None) for row in checking]
     if not execute:
         return {"items": preview, "journal": None}
     if ids and any(r["status"] != "ready" for r in preview):
         raise ValueError("All selected entries must be ready before restoring.")
     ready = [i for i, r in enumerate(preview) if r["status"] == "ready"]
     with Journal(state) if ready else nullcontext() as journal:
-        for i in ready:
+        for i in progress.track("Restoring", ready) if progress else ready:
             preview[i] = _inspect(rows[i], state, policy, alternate, journal)
     return {"items": preview, "journal": str(journal.path) if journal else None}

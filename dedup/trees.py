@@ -64,7 +64,7 @@ def _walk(root: Path):
                 yield path
 
 
-def measure(root: Path, *, copy_to: Path | None = None) -> Tree:
+def measure(root: Path, *, copy_to: Path | None = None, progress=None) -> Tree:
     """Fingerprint every name, type and file body, including zero-length files and empty folders."""
     key = fs.identity(root)
     digest = hashlib.sha256()
@@ -94,6 +94,8 @@ def measure(root: Path, *, copy_to: Path | None = None) -> Tree:
                 record = [relative.as_posix(), "file", info.st_size, sha]
                 files += 1
                 size += info.st_size
+                if progress:
+                    progress.advance()
         digest.update(encode(record) + b"\n")
     if fs.identity(root) != key:
         raise ValueError(f"Directory was replaced: {root}")
@@ -119,7 +121,9 @@ def _stage(source: Path, backup: Path, expected: Tree, *, copied=None, before_mo
         raise
 
 
-def migrate(source: Path, destination: Path, state: Path, policy: Policy, *, execute=False):
+def migrate(
+    source: Path, destination: Path, state: Path, policy: Policy, *, execute=False, progress=None
+):
     source = fs.checked(source)
     destination = fs.checked(destination, missing=True)
     for path in (source, destination):
@@ -127,7 +131,11 @@ def migrate(source: Path, destination: Path, state: Path, policy: Policy, *, exe
     if not source.is_dir() or destination.exists() or overlap(source, destination):
         raise ValueError("Choose a source directory and an entirely new, separate destination.")
     _check_quarantine(source, state, policy)
-    tree = measure(source)
+    if progress:
+        progress.start("Inspecting")
+    tree = measure(source, progress=progress)
+    if progress:
+        progress.finish()
     parent = next(p for p in destination.parents if p.exists())
     if shutil.disk_usage(parent).free < tree.size + 100 * 1024**2:
         raise ValueError("Destination requires the source size plus 100 MiB free.")
@@ -152,28 +160,37 @@ def migrate(source: Path, destination: Path, state: Path, policy: Policy, *, exe
                 mkdir(destination.parent)
                 destination.mkdir()
                 destination_key = fs.identity(destination)
-                if measure(source, copy_to=destination) != tree:
+                if progress:
+                    progress.start("Copying", {"": tree.files})
+                copied = measure(source, copy_to=destination, progress=progress)
+                if copied != tree:
                     raise ValueError("Source changed while copying.")
-                copy = measure(destination)
+                if progress:
+                    progress.start("Verifying", {"": tree.files})
+                copy = measure(destination, progress=progress)
                 if (
                     copy.identity != destination_key
                     or copy.identity == tree.identity
                     or copy.digest != tree.digest
                 ):
                     raise ValueError("Destination verification failed. The source has been retained.")
+                if progress:
+                    progress.start("Staging", {"": 1}, "folders")
                 _stage(source, staged(source, op), tree, copied=(destination, copy))
+                if progress:
+                    progress.advance()
         result["journal"] = str(journal.path)
     return result
 
 
-def drive_caches(root, state: Path, policy: Policy, *, execute=False):
+def drive_caches(root, state: Path, policy: Policy, *, execute=False, progress=None):
     from . import drivefs
 
     if execute and root is not None:
         raise ValueError("An explicit DriveFS root is only for inspection.")
     paths = drivefs.discover() if root is None else drivefs.caches(fs.checked(root))
     result = {"dry_run": not execute, "caches": [], "journal": None}
-    for path in paths:
+    for path in progress.track("Inspecting", paths, "caches") if progress else paths:
         _guard(path, state, policy, cache=True)
         if execute:
             _check_quarantine(path, state, policy)
@@ -186,7 +203,7 @@ def drive_caches(root, state: Path, policy: Policy, *, execute=False):
     if paths and execute:
         drivefs.ensure_stopped()
         with Journal(state) as journal:
-            for path in paths:
+            for path in progress.track("Staging", paths, "caches") if progress else paths:
                 tree = measure(path)
                 with journal.operation(
                     "drivefs", path, identity=tree.identity, size=tree.size, digest=tree.digest

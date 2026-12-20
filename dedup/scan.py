@@ -14,13 +14,14 @@ from pathlib import Path
 from . import catalog, media
 from . import filesystem as fs
 from .model import Entry, Group, Scan
+from .progress import disk
 from .storage import Policy, encode, locked, publish, read_json
 
 WINDOW = 64 * 1024
 BLOCK = 1024 * 1024
 
 
-def hashes(stream) -> tuple[str, str]:
+def hashes(stream, advance=None) -> tuple[str, str]:
     sha = hashlib.sha256()
     md5 = hashlib.md5(usedforsecurity=False)
     # Avoid a megabyte allocation for every tiny file and its EOF probe.
@@ -28,6 +29,8 @@ def hashes(stream) -> tuple[str, str]:
     while block := stream.read(request):
         sha.update(block)
         md5.update(block)
+        if advance:
+            advance(len(block))
         request = BLOCK if len(block) == request else WINDOW
     return sha.hexdigest(), md5.hexdigest()
 
@@ -95,7 +98,7 @@ def assert_current(entry: Entry, path: Path, *, check_links=False):
         raise ValueError(f"File changed: {path}")
 
 
-def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None):
+def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None, advance=None):
     path = Path(entry.path)
     with fs.lease(path, pinned=pinned) as stream:
         assert_current(entry, path, check_links=True)
@@ -116,7 +119,7 @@ def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None):
             value = tuple(cached)
         else:
             cached = None
-            value = hashes(stream)
+            value = hashes(stream, advance) if advance else hashes(stream)
         assert_current(entry, path, check_links=True)
         if changed and changed != fs.change_ns(path):
             raise ValueError(f"File changed during hashing: {path}")
@@ -124,7 +127,16 @@ def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None):
 
 
 class Scanner:
-    def __init__(self, state: Path, policy: Policy, *, include_empty=False, jobs="auto", cache=False):
+    def __init__(
+        self,
+        state: Path,
+        policy: Policy,
+        *,
+        include_empty=False,
+        jobs="auto",
+        cache=False,
+        progress=None,
+    ):
         if jobs != "auto" and (type(jobs) is not int or not 1 <= jobs <= 4):
             raise ValueError("Choose between one and four hashing workers.")
         self.state = state
@@ -132,6 +144,7 @@ class Scanner:
         self.empty = include_empty
         self.jobs = jobs
         self.cache = cache
+        self.progress = progress
         self._reset()
 
     def _reset(self):
@@ -190,11 +203,33 @@ class Scanner:
             except (OSError, ValueError) as exc:
                 self._skip(parent, exc)
 
+    def _inventory(self, roots):
+        if not self.progress:
+            yield from self._walk(roots)
+            return
+        self.progress.start("Indexing")
+        pending = Counter()
+        for size, path in self._walk(roots):
+            key = disk(path)
+            pending[key] += 1
+            if pending[key] == 128:
+                self.progress.advance(key, pending[key])
+                pending[key] = 0
+            yield size, path
+        for key, count in pending.items():
+            self.progress.advance(key, count)
+        self.progress.finish()
+
     def _local(self, db, size, paths):
         visited = set()
         for batch in batched(paths, 256):
             with fs.scan_parents([name for _, name in batch]) as pinned:
                 checked = list(self._inspect(db, size, batch, visited, pinned))
+            if self.progress and len(checked) != len(batch):
+                kept = {entry.path for entry in checked}
+                for _, name in batch:
+                    if name not in kept:
+                        self.progress.advance(disk(name))
             yield from checked
 
     def _inspect(self, db, size, paths, visited, pinned):
@@ -250,6 +285,8 @@ class Scanner:
             first = list(islice(local, 2))
             if len(first) > 1 or size in remote_sizes:
                 yield from chain(first, local)
+            elif first and self.progress:
+                self.progress.advance(disk(first[0].path))
 
     def _remote(self, client, remote):
         for entry in client.inventory(remote):
@@ -258,15 +295,40 @@ class Scanner:
         for message in client.warnings:
             self._skip("Drive", message)
 
-    def _process(self, entries, quick, cache, stack, pools):
+    def _tracked_hash(self, entry, cache, pinned):
+        key = disk(entry.path)
+        consumed = 0
+
+        def advance(amount):
+            nonlocal consumed
+            consumed += amount
+            self.progress.advance(key, amount)
+
+        try:
+            result = _read(entry, False, cache, pinned, advance)
+        except (ValueError, OSError):
+            self.progress.advance(key, max(0, entry.size - consumed))
+            raise
+        # Cache hits resolve the remaining logical bytes without disk reads.
+        if consumed < entry.size:
+            advance(entry.size - consumed)
+        return result
+
+    def _process(self, entries, quick, cache, stack, pools, *, full_pass=False):
         def work(chunk):
             results = []
             with fs.scan_parents([entry.path for entry in chunk]) as pinned:
                 for entry in chunk:
                     try:
-                        results.append((entry, _read(entry, quick, cache, pinned)))
+                        if full_pass and self.progress:
+                            result = self._tracked_hash(entry, cache, pinned)
+                        else:
+                            result = _read(entry, quick, cache, pinned)
+                        results.append((entry, result))
                     except (OSError, ValueError) as exc:
                         results.append((entry, exc))
+                    if self.progress and not full_pass:
+                        self.progress.advance(disk(entry.path))
             return results
 
         for batch in batched(entries, 256):
@@ -306,7 +368,29 @@ class Scanner:
                 for entry, (digest, _, _) in self._process(sample, True, None, stack, pools):
                     self.stats["samples"] += 1
                     catalog.store(db, "samples", entry, digest)
-        yield from catalog.repeated(db, "samples")
+
+    def _digests(self, db, remote_sizes, cache, stack, pools):
+        if self.progress:
+            volume = "substr(path,1,2)" if os.name == "nt" else "'/'"
+            # Stream drive labels to avoid an unbounded SQLite GROUP BY sort.
+            totals = Counter(
+                row[0]
+                for row in db.execute(f"""SELECT {volume} FROM candidates CROSS JOIN files
+                WHERE files.size=candidates.size""")
+            )
+            if totals:
+                self.progress.start("Checking", totals)
+        full = self._full(db, remote_sizes, stack, pools)
+        yield from self._process(full, False, cache, stack, pools)
+        if self.progress:
+            self.progress.finish()
+            totals = catalog.sample_totals(db)
+            if totals:
+                self.progress.start("Hashing", totals, "bytes")
+        matched = catalog.repeated(db, "samples")
+        yield from self._process(matched, False, cache, stack, pools, full_pass=True)
+        if self.progress:
+            self.progress.finish()
 
     def run(self, roots, *, client=None, remote=None) -> Scan:
         self._reset()
@@ -315,7 +399,11 @@ class Scanner:
         if remote and client is None:
             raise ValueError("A Drive client is required for remote scans.")
         self.policy.guard_state(self.state)
+        if self.progress and remote:
+            self.progress.start("Google Drive", unit="records")
         evidence = list(self._remote(client, remote)) if remote else []
+        if self.progress and remote:
+            self.progress.finish()
         self.stats["drive"] = len(evidence)
         remote_sizes = {e.size for e in evidence}
         cache_file = self.state / "hashes.json"
@@ -325,14 +413,13 @@ class Scanner:
             if not isinstance(cache, dict):
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
-        with catalog.inventory(self._walk(roots), self.state) as db, ExitStack() as stack:
+        with catalog.inventory(self._inventory(roots), self.state) as db, ExitStack() as stack:
             pools = {}
             db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in remote_sizes))
             self.stats["local"] = db.execute(
                 "SELECT count(*) FROM files WHERE size NOT IN (SELECT size FROM candidates)"
             ).fetchone()[0]
-            full = self._full(db, remote_sizes, stack, pools)
-            for entry, (digests, key, hit) in self._process(full, False, cache, stack, pools):
+            for entry, (digests, key, hit) in self._digests(db, remote_sizes, cache, stack, pools):
                 self.stats["hits" if hit else "hashed"] += 1
                 entry = replace(entry, sha256=digests[0], md5=digests[1])
                 if entry.size in remote_sizes:

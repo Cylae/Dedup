@@ -9,7 +9,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from . import __version__, audit, drive, execute, plan, reports, trees
+from . import __version__, audit, drive, execute, options, plan, progress, reports, trees
 from . import filesystem as fs
 from .restore import restore
 from .scan import Scanner
@@ -17,12 +17,13 @@ from .storage import POLICIES, Policy, combine, encode, locked, publish, read_js
 
 
 def _options(parser, *, quick=False):
+    parser = parser.add_argument_group("File selection and protection")
     minimum = 0 if quick else 1048576
     parser.add_argument(
         "--min-size",
-        type=int,
-        metavar="BYTES",
-        help=f"Minimum file size (default {minimum} with fresh settings)",
+        type=options.byte_count,
+        metavar="SIZE",
+        help=f"Minimum bytes or size such as 2MiB (default {minimum} with fresh settings)",
     )
     parser.add_argument("--keep", choices=POLICIES, help="Survivor preference after protection")
     parser.add_argument("--protect", action="append", metavar="PATH", help="Protect a tree (repeatable)")
@@ -35,10 +36,11 @@ def _options(parser, *, quick=False):
 
 
 def _workers(parser):
+    parser = parser.add_argument_group("Performance and Drive")
     parser.add_argument(
         "--jobs",
-        type=lambda s: s if s == "auto" else int(s),
-        choices=("auto", 1, 2, 3, 4),
+        type=options.jobs,
+        choices=options.JOBS,
         default="auto",
         help="Automatic storage detection or a fixed worker count",
     )
@@ -49,10 +51,12 @@ def parser():
     app = argparse.ArgumentParser(
         prog="dedup",
         description="Find, review and safely consolidate duplicate files.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Start here\n  dedup one-click --pick --customize\n  dedup scan . --min-size 1MiB --limit 10\n  dedup plan --help\n\nPreviews leave originals in place. Run dedup COMMAND --help for options.",
         allow_abbrev=False,
     )
     app.add_argument("--version", action="version", version=f"Dedup {__version__}")
-    sub = app.add_subparsers(dest="command", required=True)
+    sub = app.add_subparsers(dest="command", required=True, title="Commands", metavar="COMMAND")
 
     def command(name, help_text, token=None, aliases=()):
         p = sub.add_parser(
@@ -83,6 +87,10 @@ def parser():
         p.add_argument("--drive", metavar="REMOTE", help="Configured Drive folder, e.g. gdrive:Photos")
         _options(p, quick=p is quick)
         _workers(p)
+        options.add_display(p, details=True)
+        p.add_argument(
+            "--customize", action="store_true", help="Edit this run's options in a terminal menu"
+        )
         p.add_argument(
             "--include-empty", action="store_true", help="Include empty files if minimum size is 0"
         )
@@ -97,7 +105,12 @@ def parser():
         p.add_argument(
             "--allow-peers", action="store_true", help="Include all in-scope names in quarantine"
         )
-    preview.add_argument("--strategy", choices=plan.STRATEGIES, default="quarantine")
+    preview.add_argument(
+        "--strategy",
+        choices=plan.STRATEGIES,
+        default="quarantine",
+        help="Cleanup method to preview (default quarantine)",
+    )
     preview.add_argument("--save", metavar="PLAN.json", help="Save exact decisions for apply")
     preview.add_argument(
         "--review", action="store_true", help="Interactively choose copies for each group"
@@ -107,6 +120,7 @@ def parser():
     apply.add_argument("file", help="File previously written by plan --save")
     apply.add_argument("--execute", metavar="APPROVAL", help="Approval hash from the reviewed plan")
     _workers(apply)
+    options.add_display(apply, details=True)
     command("sessions", "List local recovery journals")
     recover = command("restore", "Verify staged files and preview or execute recovery", "RESTORE")
     recover.add_argument("journal")
@@ -116,6 +130,8 @@ def parser():
     move.add_argument("source")
     move.add_argument("destination")
     drivefs = command("drivefs", "Inspect DriveFS caches or stage them after sync and shutdown", "PURGE")
+    for p in (recover, move, drivefs):
+        options.add_display(p)
     drivefs.add_argument("--root", help="Diagnostic cache root for read-only inspection")
     hardware = command("audit", "Inspect storage capacity and optional hardware telemetry")
     hardware.add_argument("paths", nargs="*")
@@ -173,10 +189,11 @@ def _scan(args, state, saved):
             args.paths = ["."]
         if args.min_size is None and not (state / "settings.json").exists():
             args.min_size = 0
+    if args.customize and not options.customize(args, saved, _ask):
+        return {"cancelled": True}
     policy = combine(saved, _changes(args))
     remote = drive.normalize(args.drive) if args.drive is not None else None
     roots = sorted({str(fs.checked(p)) for p in args.paths})
-    client = drive.Drive(args.timeout, exclude=policy.exclude) if remote else None
     if quick:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         folder = fs.checked(state / "reviews" / f"{stamp}-{uuid4().hex[:8]}", missing=True)
@@ -194,11 +211,20 @@ def _scan(args, state, saved):
         raise ValueError("Each output needs a distinct new file path.")
     if any(p.suffix.lower() not in (".csv", ".html", ".json") for p in outputs):
         raise ValueError("Choose .csv, .html or .json for reports.")
-    scan = Scanner(
-        state, policy, jobs=args.jobs, include_empty=args.include_empty, cache=args.cache
-    ).run(roots, remote=remote, client=client)
-    compare = args.command == "compare" or any(p.suffix.lower() == ".html" for p in outputs)
-    data = reports.summary(scan, args.command, allow_peers=args.allow_peers, comparison=compare)
+    with progress.display(args) as meter:
+        client = drive.Drive(args.timeout, exclude=policy.exclude, progress=meter) if remote else None
+        scan = Scanner(
+            state,
+            policy,
+            jobs=args.jobs,
+            include_empty=args.include_empty,
+            cache=args.cache,
+            progress=meter,
+        ).run(roots, remote=remote, client=client)
+        compare = args.command == "compare" or any(p.suffix.lower() == ".html" for p in outputs)
+        data = reports.summary(
+            scan, args.command, allow_peers=args.allow_peers, comparison=compare, progress=meter
+        )
     if args.command == "plan" or quick:
         choices = None
         if args.review:
@@ -225,8 +251,9 @@ def _scan(args, state, saved):
             data.update(file=str(save), approval=plan.approval(doc))
             publish(save, encode(doc, pretty=True))
     data["reports"] = list(map(str, outputs))
-    for output in outputs:
-        reports.export(output, data)
+    with progress.display(args) as meter:
+        for output in meter.track("Saving", outputs, "reports") if meter and outputs else outputs:
+            reports.export(output, data)
     if quick and not args.no_open:
         try:
             if not webbrowser.open(outputs[0].as_uri()):
@@ -277,19 +304,35 @@ def dispatch(args):
                 publish(state / "settings.json", encode(asdict(config), pretty=True), replace=True)
             return {"settings": asdict(config), "dry_run": not live}
         if cmd == "apply":
-            rows, client, policy = plan.rebuild(data, state, saved, args.timeout, args.jobs)
-            if not live:
-                return {"file": args.file, "plan": data, "approval": digest}
-            return execute.apply(rows, state, policy, client, allow_peers=data["allow_peers"])
+            with progress.display(args) as meter:
+                rows, client, policy = plan.rebuild(
+                    data, state, saved, args.timeout, args.jobs, progress=meter
+                )
+                if not live:
+                    return {"file": args.file, "plan": data, "approval": digest}
+                return execute.apply(
+                    rows, state, policy, client, allow_peers=data["allow_peers"], progress=meter
+                )
         if cmd == "sessions":
             directory = fs.checked(state / "sessions", missing=True)
             return {"journals": sorted(map(str, directory.glob("*.jsonl")), reverse=True)}
-        if cmd == "restore":
-            return restore(args.journal, state, saved, ids=args.id, alternate=args.to, execute=live)
-        if cmd == "migrate":
-            return trees.migrate(args.source, args.destination, state, saved, execute=live)
-        if cmd == "drivefs":
-            return trees.drive_caches(args.root, state, saved, execute=live)
+        with progress.display(args) as meter:
+            if cmd == "restore":
+                return restore(
+                    args.journal,
+                    state,
+                    saved,
+                    ids=args.id,
+                    alternate=args.to,
+                    execute=live,
+                    progress=meter,
+                )
+            if cmd == "migrate":
+                return trees.migrate(
+                    args.source, args.destination, state, saved, execute=live, progress=meter
+                )
+            if cmd == "drivefs":
+                return trees.drive_caches(args.root, state, saved, execute=live, progress=meter)
         if cmd == "audit":
             report = audit.audit(args.paths, hardware=args.hardware, smart=args.smart)
             for output in args.report:
@@ -311,9 +354,11 @@ def main(argv=None):
     try:
         data = dispatch(args)
         if not args.json and ("stats" in data or "plan" in data):
-            reports.show(data)
+            reports.show(data, limit=0 if args.summary else args.limit)
         elif not args.json and args.command == "audit":
             print(audit.to_text(data))
+        elif not args.json:
+            reports.status(data)
         else:
             print(encode(data, pretty=True).decode())
         return 0

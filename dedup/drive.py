@@ -139,7 +139,8 @@ def _entry(path: str, row: dict) -> Entry:
 class Drive:
     """An inventory never grants permission to trash an object."""
 
-    def __init__(self, timeout: int = 3600, *, exclude=()):
+    def __init__(self, timeout: int = 3600, *, exclude=(), progress=None):
+        self.progress = progress
         if type(timeout) is not int or not 1 <= timeout <= 86400:
             raise ValueError("Drive timeout must be between 1 and 86400 seconds.")
         self.timeout = timeout
@@ -227,6 +228,8 @@ class Drive:
         total = 0
         for row in self._list(root, "--recursive", "--fast-list", "--files-only", *_HASHES):
             total += 1
+            if self.progress:
+                self.progress.advance()
             # Even a row without a checksum can make a name or ID ambiguous.
             relative = row.get("Path")
             if isinstance(row.get("ID"), str):

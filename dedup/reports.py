@@ -9,6 +9,7 @@ from pathlib import Path
 from . import explorer
 from .model import Scan
 from .plan import compare
+from .progress import size
 from .storage import encode, publish
 
 
@@ -80,10 +81,10 @@ def export(path: Path, data: dict):
     publish(path, content)
 
 
-def summary(scan: Scan, command: str, *, allow_peers: bool, comparison: bool):
+def summary(scan: Scan, command: str, *, allow_peers: bool, comparison: bool, progress=None):
     data = {"format": "dedup-report-1", "command": command, **asdict(scan)}
     if comparison:
-        data["comparison"] = compare(scan.groups, allow_peers=allow_peers)
+        data["comparison"] = compare(scan.groups, allow_peers=allow_peers, progress=progress)
     return data
 
 
@@ -91,17 +92,31 @@ def _count(number, noun):
     return f"{number:,} {noun}{'' if number == 1 else 's'}"
 
 
-def show(data: dict):
+def _visible(rows, limit, label):
+    for i, row in enumerate(rows):
+        if limit is not None and i >= limit:
+            print(f"  {len(rows) - i:,} {label} hidden in terminal output")
+            break
+        yield row
+
+
+def show(data: dict, *, limit=None):
     if "stats" in data:
         stats = data["stats"]
+        print(f"\nDedup  |  {data['command'].replace('-', ' ').title()}  |  Preview")
         print(
             f"{_count(stats['indexed'], 'file')} indexed   {_count(stats['groups'], 'duplicate group')}   "
             f"{stats['potential']:,} potential bytes   {stats['skipped']:,} skipped"
         )
+        print(
+            f"Local {stats['local']:,}   Drive {stats['drive']:,}   Sampled {stats['samples']:,}   Hashed {stats['hashed']:,}   Cache hits {stats['hits']:,}"
+        )
+        if stats["potential"] >= 1024:
+            print(f"Potential savings  {size(stats['potential'])}")
         for warning in data["warnings"]:
             print(f"Warning  {warning}")
     if data.get("command") == "scan":
-        for group in data["groups"]:
+        for group in _visible(data["groups"], limit, "groups"):
             print(f"\n{group['kind']}  {group['evidence']}  {group['potential']:,} potential bytes")
             for index, entry in enumerate(group["entries"]):
                 mark = "keep" if not index else "copy"
@@ -111,7 +126,7 @@ def show(data: dict):
                 print(f"  {mark}  {entry['path']}{flags}")
     if data.get("command") == "compare":
         print(f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Logical bytes':>16}")
-        for row in data["comparison"]:
+        for row in _visible(data["comparison"], limit, "strategies"):
             print(
                 f"{row['strategy']:<20} {row['hardlink']:>6} {row['quarantine']:>12} "
                 f"{row['trash']:>7} {row['bytes']:>16,}"
@@ -119,7 +134,7 @@ def show(data: dict):
     if "plan" in data:
         rows = data["plan"]["actions"]
         print(f"\nPreview only  {_count(len(rows), 'action')}")
-        for row in rows:
+        for row in _visible(rows, limit, "actions"):
             target = row["target"]
             print(f"  {row['action']}  {target['path']}  ({target['size']:,} bytes)")
             for peer in target["peers"]:
@@ -130,3 +145,37 @@ def show(data: dict):
             print(f"\nPlan      {data['file']}\nApproval  {data['approval']}")
     for report in data.get("reports", ()):
         print(f"Report    {report}")
+
+
+def status(data):
+    """Keep paths, approval context and recovery IDs visible in text mode."""
+    if data.get("cancelled"):
+        print("Cancelled. No scan started.")
+    elif "settings" in data:
+        print("Settings preview" if data["dry_run"] else "Settings saved")
+        for key, value in data["settings"].items():
+            text = ", ".join(value) or "none" if isinstance(value, (tuple, list)) else str(value)
+            print(f"  {key.replace('_', ' ').title():<16} {text}")
+    elif "journals" in data:
+        print(f"Recovery journals  {len(data['journals']):,}")
+        for path in data["journals"]:
+            print(f"  {path}")
+    elif "items" in data:
+        print(f"Recovery items  {len(data['items']):,}")
+        for row in data["items"]:
+            print(f"  {row['status']:<12} {row['id']}  {row['action']}  {row['source']}")
+            for key in ("staged", "destination", "reason"):
+                if key in row:
+                    print(f"    {key.title():<12} {row[key]}")
+    elif "caches" in data:
+        print("DriveFS cache preview" if data["dry_run"] else "DriveFS cache staging complete")
+        for item in data["caches"]:
+            print(f"  {item['path']}  {item['files']:,} files  {size(item['bytes'])}")
+    elif "destination" in data:
+        print("Migration preview" if data["dry_run"] else "Migration complete")
+        print(f"  From    {data['source']}\n  To      {data['destination']}")
+        print(f"  Data    {data['files']:,} files  {size(data['bytes'])}\n  SHA256  {data['sha256']}")
+    elif "completed" in data:
+        print(f"Completed  {_count(data['completed'], 'action')}")
+    if data.get("journal"):
+        print(f"Journal   {data['journal']}")

@@ -100,10 +100,10 @@ def actions(
     return plan
 
 
-def compare(groups: list[Group], *, allow_peers=False) -> list[dict]:
+def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[dict]:
     result = []
     eligible = lru_cache(maxsize=None)(_eligible)
-    for strategy in STRATEGIES:
+    for strategy in progress.track("Comparing", STRATEGIES, "strategies") if progress else STRATEGIES:
         rows = actions(groups, strategy, allow_peers=allow_peers, eligible=eligible)
         result.append(
             {
@@ -201,7 +201,7 @@ def approval(data) -> str:
     return hashlib.sha256(encode(data)).hexdigest()
 
 
-def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int):
+def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int | str, *, progress=None):
     """Use the document only as scan options. Never deserialize rows into executable actions."""
     keys = {
         "format",
@@ -231,8 +231,8 @@ def rebuild(data, state: Path, saved: Policy, timeout: int, jobs: int):
         raise ValueError("Invalid plan format, options or state directory.")
     policy = combine(saved, asdict(policy_from(data["policy"], saved=True)))
     remote = drive.normalize(data["drive"]) if data["drive"] is not None else None
-    client = drive.Drive(timeout, exclude=policy.exclude) if remote else None
-    scan = Scanner(state, policy, include_empty=data["include_empty"], jobs=jobs).run(
+    client = drive.Drive(timeout, exclude=policy.exclude, progress=progress) if remote else None
+    scan = Scanner(state, policy, include_empty=data["include_empty"], jobs=jobs, progress=progress).run(
         data["roots"], client=client, remote=remote
     )
     fresh, rows = document(

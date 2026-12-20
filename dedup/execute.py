@@ -106,7 +106,7 @@ def _swap(a: Entry, b: Entry, path: Path, backup: Path, names: set[Path]):
         raise
 
 
-def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peers: bool):
+def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peers: bool, progress=None):
     validate(rows, policy, state, allow_peers)
     if not rows:
         return {"completed": 0, "journal": None}
@@ -115,7 +115,7 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
     # every name of the file. POSIX advisory locks and Drive metadata need fresh reads.
     held = None
     with Journal(state) as journal, ExitStack() as lease:
-        for row in rows:
+        for row in progress.track("Applying", rows, "actions") if progress else rows:
             a, b = row.survivor, row.target
             names = set(map(Path, a.peers)) | additions[a.key]
             reusable = os.name == "nt" and a.source == "local"
