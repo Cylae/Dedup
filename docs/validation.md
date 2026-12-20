@@ -1,0 +1,31 @@
+# Windows validation report
+
+This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 147 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+
+## Findings and regression coverage
+
+| Area | Change and verification |
+| --- | --- |
+| Overlapping roots | Canonicalize drive letters before inserting paths in SQLite. A directory and a file under it specified with different drive casing now produce one indexed file. |
+| Scan memory | Stream the local inventory, reuse directory metadata and defer file identity checks until a size can match. Test both sides of the 32,768-name spill threshold, an interrupted scan and a simulated full disk. |
+| Group accuracy | Compare all groups against a separate byte-based reference for 521 files. In another 257-file set with identical sampled ends and different centers, only the two fully identical files group together. |
+| Concurrency | Exercise automatic scheduling, mixed volumes, unavailable device information and manual overrides. The local NVMe probe chose four workers. Other device classes used simulated properties. |
+| Cleanup | With 11 quarantine targets, count 12 content hashes during execution, including one for the locked local survivor. The separate plan rebuild still reads content independently. Competing writes to the survivor fail. |
+| Concurrent changes | Reject new hardlinks during hashing or after journal intent. Stop when another process changes a later target. Recheck the migration destination after moving the source and roll back on drift. Recheck DriveFS immediately before a cache move. |
+| Recovery | Terminate child processes at journal intent, quarantine rename, commit, hardlink staging, verified replacement, migration and restore. Inspect the resulting files and journal before recovery. |
+| Integration | Exercise the Windows launcher with browser opening disabled, the explorer with a Node.js DOM fixture, and rclone 1.76.1 with a local configuration. Verify that the local backend is refused for Google Drive operations. |
+
+## Local scan measurements
+
+| Indexed files | Wall time | Peak working set | Full hashes | Duplicate groups | Skipped |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 101,000 | 5.777 s | 39.7 MiB | 202 | 101 | 0 |
+| 1,001,000 | 55.472 s | 40.6 MiB | 2,002 | 1,001 | 0 |
+
+Each row measures one run in a separate Python process with automatic worker selection and the digest cache disabled. The timer covers the scanner, including index cleanup. Peak working set includes the interpreter. Fixture generation, fixture deletion, report generation and cleanup actions are outside the timer. The Windows filesystem cache was left intact.
+
+The [benchmark](development.md#run-the-scale-benchmark) uses real sparse NTFS files with one duplicate pair per thousand files and otherwise unique sizes. It checks the exact pairs, total potential bytes, indexed count and skipped count. These measurements characterize inventory performance. A collection dominated by equal sizes, long paths, remote objects or large duplicate groups can require substantially more memory, disk space and hashing time.
+
+## Limits
+
+The local hardware audit returned disk and partition information. Windows denied access to reliability counters. The suite simulates hardware failures, Drive metadata, Trash requests and DriveFS client state. Live Google Drive operations, physical cross-volume migration, the native folder picker, browser rendering and sudden loss of power remain unverified. A process exit exercises journal recovery while the operating system remains running. Keep independent backups and review each plan before execution.

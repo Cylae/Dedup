@@ -8,6 +8,7 @@ Use Python 3.12 or later and run from the project root. Local file operations ar
 | --- | --- |
 | `dedup/__main__.py`, `One-Click.cmd` | Arguments, execution gates, folder picker and review bundle |
 | `model.py`, `scan.py`, `plan.py` | Evidence, candidate filtering, digest grouping, strategies, interactive choices and plan reconstruction |
+| `catalog.py`, `media.py` | Temporary SQLite index and Windows storage detection |
 | `storage.py`, `filesystem.py`, `win32.py` | Policy validation, strict JSON, file publication, safe paths, handles and locks |
 | `execute.py`, `journal.py`, `restore.py` | Live pair checks, hardlinks, quarantine, durable records and recovery |
 | `trees.py`, `drivefs.py`, `audit.py` | Verified folder copies, account cache discovery and storage telemetry |
@@ -34,10 +35,20 @@ ruff format --check --no-cache
 
 The build script normalizes line endings and archive metadata, checks the Python sources and includes the offline HTML resource. It publishes only inside the checkout. The build tests compare two archive byte streams, verify the member list and run an isolated copy with a working directory separate from the sources. The generated archive is ignored by Git.
 
+## Run the scale benchmark
+
+On a writable NTFS checkout, run the following command with several GiB of free space. The script creates up to 1,001,000 sparse files under `.work/`. Allow time for both creation and deletion. Avoid running other scans of the checkout while these files exist.
+
+```powershell
+python -B -u scripts/benchmark.py --count 1001000
+```
+
+The script launches a fresh Python process for each measurement and checks the result against the generated pairs. Use `--count 10000` for a smaller trial. See the [validation report](validation.md) for measurements and limitations.
+
 ## Test boundaries
 
 Tests create disposable workspaces below `.work/`. Real local operations include NTFS hardlinks, ACL differences, alternate streams, long paths, junction rejection, lock contention, quarantine, interrupted swaps, collision handling, cached edits with restored timestamps and verified directory migration. Fault injections model failed journal writes, conflicting records, failed link creation and corrupted copies. The Windows launcher is exercised with browser opening disabled. The folder picker and browser handoff are mocked.
 
-The Drive fixture runs as a subprocess over pipes. No account is necessary. Hardware and DriveFS client probes are simulated. Live cloud accounts, physical cross-volume migration, elevated device telemetry, native browser rendering and power interruption on real hardware require separate environment-specific validation.
+The Drive fixture runs as a subprocess over pipes. An optional integration test runs an installed rclone against a private local backend and verifies that Dedup rejects it for Drive operations. No account is necessary. Hardware and DriveFS client probes in the suite are simulated. Live cloud accounts, physical cross-volume migration, elevated device telemetry, native browser rendering and power interruption on real hardware require separate environment-specific validation.
 
 When changing a mutation, add a success test and a failure after the intent has been flushed. Check the original data, surviving identity, reported journal and recoverability. When changing the plan schema or policy, test an old plan, new safeguards and a target that changes between preview and execution.

@@ -100,14 +100,20 @@ def measure(root: Path, *, copy_to: Path | None = None) -> Tree:
     return Tree(key, digest.hexdigest(), files, size)
 
 
-def _stage(source: Path, backup: Path, expected: Tree):
+def _stage(source: Path, backup: Path, expected: Tree, *, copied=None, before_move=None):
     mkdir(backup.parent)
     if measure(source) != expected:
         raise ValueError("Directory contents changed before staging.")
+    if before_move:
+        before_move()
     fs.rename(source, backup)
     try:
         if measure(backup) != expected:
             raise ValueError("Directory changed while moving.")
+        if copied is not None:
+            destination, verified = copied
+            if measure(destination) != verified:
+                raise ValueError("Destination changed while staging the source.")
     except BaseException:
         fs.rename(backup, source)
         raise
@@ -155,7 +161,7 @@ def migrate(source: Path, destination: Path, state: Path, policy: Policy, *, exe
                     or copy.digest != tree.digest
                 ):
                     raise ValueError("Destination verification failed. The source has been retained.")
-                _stage(source, staged(source, op), tree)
+                _stage(source, staged(source, op), tree, copied=(destination, copy))
         result["journal"] = str(journal.path)
     return result
 
@@ -185,7 +191,6 @@ def drive_caches(root, state: Path, policy: Policy, *, execute=False):
                 with journal.operation(
                     "drivefs", path, identity=tree.identity, size=tree.size, digest=tree.digest
                 ) as op:
-                    drivefs.ensure_stopped()
-                    _stage(path, staged(path, op), tree)
+                    _stage(path, staged(path, op), tree, before_move=drivefs.ensure_stopped)
         result["journal"] = str(journal.path)
     return result

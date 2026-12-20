@@ -2,7 +2,7 @@
 
 import os
 from collections import Counter, defaultdict
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import filesystem as fs
@@ -14,13 +14,17 @@ from .storage import Policy, mkdir
 
 
 def _check_names(path: Path, expected: set[Path]):
-    names = set(fs.peers(path)) if os.name == "nt" else expected
-    if (
-        path not in expected
-        or names != expected
-        or path.stat().st_nlink != len(expected)
-        or any(fs.identity(name) != fs.identity(path) for name in expected)
-    ):
+    # Windows enumeration already verifies every alias against the original ID.
+    if path not in expected or path.lstat().st_nlink != len(expected):
+        raise ValueError(f"Hardlink names changed: {path}")
+    if len(expected) == 1:
+        return
+    if os.name == "nt":
+        valid = set(fs.peers(path)) == expected
+    else:
+        current = fs.identity(path)
+        valid = all(fs.identity(name) == current for name in expected)
+    if not valid:
         raise ValueError(f"Hardlink names changed: {path}")
 
 
@@ -107,45 +111,62 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
     if not rows:
         return {"completed": 0, "journal": None}
     additions = defaultdict(set)
-    with Journal(state) as journal:
+    # Retain exactly one Windows survivor lease. It denies writes and deletes through
+    # every name of the file. POSIX advisory locks and Drive metadata need fresh reads.
+    held = None
+    with Journal(state) as journal, ExitStack() as lease:
         for row in rows:
             a, b = row.survivor, row.target
             names = set(map(Path, a.peers)) | additions[a.key]
-            with _verified(a, client, names):
-                if row.action == "trash":
+            reusable = os.name == "nt" and a.source == "local"
+            if held != a:
+                lease.close()
+                lease.enter_context(_verified(a, client, names))
+                held = a if reusable else None
+            else:
+                path = Path(a.path)
+                assert_current(a, path)
+                _check_names(path, names)
+            if row.action == "trash":
+                with journal.operation(
+                    "trash",
+                    b.path,
+                    identity=b.identity,
+                    size=b.size,
+                    digest=b.sha256 or b.md5,
+                    destination=a.path,
+                ):
+                    client.trash(b)
+                continue
+            remaining = set(map(Path, b.peers))
+            for path in sorted(remaining):
+                with _verified(b, client, remaining, target=path):
                     with journal.operation(
-                        "trash",
-                        b.path,
+                        row.action,
+                        path,
                         identity=b.identity,
                         size=b.size,
-                        digest=b.sha256 or b.md5,
+                        digest=b.sha256,
                         destination=a.path,
-                    ):
-                        client.trash(b)
-                    continue
-                remaining = set(map(Path, b.peers))
-                for path in sorted(remaining):
-                    with _verified(b, client, remaining, target=path):
-                        with journal.operation(
-                            row.action,
-                            path,
-                            identity=b.identity,
-                            size=b.size,
-                            digest=b.sha256,
-                            destination=a.path,
-                        ) as op:
-                            backup = staged(path, op)
-                            if policy.protected(str(backup)) or policy.blocked_by_exclusion(
-                                backup, state
-                            ):
-                                raise ValueError("Cannot stage in a protected or excluded directory.")
-                            mkdir(backup.parent)
-                            if row.action == "hardlink":
-                                _swap(a, b, path, backup, names)
-                                additions[a.key].add(path)
-                            else:
-                                fs.rename(path, backup)
-                                remaining.remove(path)
-                                remaining.add(backup)
-                                _check_names(backup, remaining)
+                    ) as op:
+                        backup = staged(path, op)
+                        if policy.protected(str(backup)) or policy.blocked_by_exclusion(backup, state):
+                            raise ValueError("Cannot stage in a protected or excluded directory.")
+                        mkdir(backup.parent)
+                        # Hashing a large target and flushing its intent can take time.
+                        # A new hardlink can appear even while a write-denying lease is held.
+                        if a.source == "local":
+                            assert_current(a, Path(a.path))
+                            _check_names(Path(a.path), names)
+                        else:
+                            client.verify(a)
+                        _check_names(path, remaining)
+                        if row.action == "hardlink":
+                            _swap(a, b, path, backup, names)
+                            additions[a.key].add(path)
+                        else:
+                            fs.rename(path, backup)
+                            remaining.remove(path)
+                            remaining.add(backup)
+                            _check_names(backup, remaining)
     return {"completed": len(rows), "journal": str(journal.path)}

@@ -6,9 +6,12 @@ import re
 import stat
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import replace
+from itertools import batched, chain, groupby, islice
 from pathlib import Path
 
+from . import catalog, media
 from . import filesystem as fs
 from .model import Entry, Group, Scan
 from .storage import Policy, encode, locked, publish, read_json
@@ -76,22 +79,23 @@ def group_by_digest(entries: list[Entry], keep: str) -> list[Group]:
     return sorted(result, key=lambda g: (-g.potential, g.id))
 
 
-def assert_current(entry: Entry, path: Path):
+def assert_current(entry: Entry, path: Path, *, check_links=False):
     st = path.stat(follow_symlinks=False)
     if (
         fs.unsafe(st)
         or not stat.S_ISREG(st.st_mode)
         or st.st_size != entry.size
         or st.st_mtime_ns != entry.mtime_ns
-        or fs.identity(path) != entry.identity
+        or (check_links and st.st_nlink != entry.links)
+        or fs.stat_identity(st) != entry.identity
     ):
         raise ValueError(f"File changed: {path}")
 
 
 def _read(entry: Entry, quick: bool, cache: dict | None):
-    path = fs.checked(entry.path)
+    path = Path(entry.path)
     with fs.lease(path) as stream:
-        assert_current(entry, path)
+        assert_current(entry, path, check_links=True)
         changed = fs.change_ns(path) if cache is not None and not quick else 0
         key = f"{entry.identity}:{entry.size}:{entry.mtime_ns}:{changed}"
         cached = cache.get(key) if changed else None
@@ -110,21 +114,25 @@ def _read(entry: Entry, quick: bool, cache: dict | None):
         else:
             cached = None
             value = hashes(stream)
-        assert_current(entry, path)
+        assert_current(entry, path, check_links=True)
         if changed and changed != fs.change_ns(path):
             raise ValueError(f"File changed during hashing: {path}")
         return value, key if changed else None, bool(cached)
 
 
 class Scanner:
-    def __init__(self, state: Path, policy: Policy, *, include_empty=False, jobs=1, cache=False):
-        if not 1 <= jobs <= 4:
+    def __init__(self, state: Path, policy: Policy, *, include_empty=False, jobs="auto", cache=False):
+        if jobs != "auto" and (type(jobs) is not int or not 1 <= jobs <= 4):
             raise ValueError("Choose between one and four hashing workers.")
         self.state = state
         self.policy = policy
         self.empty = include_empty
         self.jobs = jobs
         self.cache = cache
+        self._reset()
+
+    def _reset(self):
+        self.limits = {}
         self.stats = Counter(
             indexed=0, skipped=0, local=0, drive=0, peers=0, samples=0, hashed=0, hits=0
         )
@@ -139,66 +147,100 @@ class Scanner:
         return size >= self.policy.min_size and (size > 0 or self.empty)
 
     def _walk(self, roots):
-        todo = []
+        directories = []
         seen = set()
         for value in roots:
             root = fs.checked(value)
             if self.policy.blocked(root, self.state):
                 raise ValueError(f"Excluded scan root: {root}")
-            todo.append(root)
-        while todo:
-            path = todo.pop()
-            if path in seen or self.policy.blocked(path, self.state):
+            info = root.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                directories.append(root)
+            elif stat.S_ISREG(info.st_mode) and self._size(info.st_size):
+                yield info.st_size, str(root)
+        while directories:
+            parent = directories.pop()
+            if parent in seen:
+                continue
+            seen.add(parent)
+            try:
+                # On Windows the directory listing already contains size and attributes.
+                with os.scandir(fs.checked(parent)) as items:
+                    for item in items:
+                        try:
+                            info = item.stat(follow_symlinks=False)
+                            if fs.unsafe(info):
+                                self._skip(item.path, "Link, placeholder or unsafe attributes")
+                                continue
+                            directory = stat.S_ISDIR(info.st_mode)
+                            if not directory and not self._size(info.st_size):
+                                continue
+                            path = Path(item.path)
+                            if self.policy.blocked(path, self.state):
+                                continue
+                            if directory:
+                                directories.append(path)
+                            else:
+                                yield info.st_size, item.path
+                        except (OSError, ValueError) as exc:
+                            self._skip(item.path, exc)
+            except (OSError, ValueError) as exc:
+                self._skip(parent, exc)
+
+    def _local(self, db, size, paths):
+        visited = set()
+        for _, name in paths:
+            path = Path(name)
+            if path in visited:
                 continue
             try:
-                st = path.stat(follow_symlinks=False)
-                if fs.unsafe(st):
-                    self._skip(path, "Link, placeholder or unsafe attributes")
-                    continue
-                if stat.S_ISDIR(st.st_mode):
-                    seen.add(path)
-                    with os.scandir(fs.checked(path)) as items:
-                        todo.extend(Path(item.path) for item in items)
-                elif stat.S_ISREG(st.st_mode) and self._size(st.st_size):
-                    yield path, st
-            except (OSError, ValueError) as exc:
-                self._skip(path, exc)
-
-    def _local(self, roots):
-        # Collapse overlapping roots and in-scope aliases before enumerating external peers.
-        files = defaultdict(dict)
-        for path, st in self._walk(roots):
-            files[st.st_size][path] = st
-        for size, bucket in files.items():
-            visited = set()
-            for path, st in sorted(bucket.items()):
-                try:
-                    if path in visited:
-                        continue
-                    canonical = fs.checked(path)
-                    names = {canonical} if st.st_nlink == 1 else set(fs.peers(canonical))
-                    if os.name != "nt" and st.st_nlink > 1:
-                        names.update(p for p, other in bucket.items() if os.path.samestat(st, other))
+                st = fs.checked(path).lstat()
+                if fs.unsafe(st) or st.st_size != size or not stat.S_ISREG(st.st_mode):
+                    raise ValueError("File changed during inventory")
+                names = {path}
+                covered = True
+                if st.st_nlink > 1:
+                    if os.name == "nt":
+                        names = set(fs.peers(path))
+                    else:
+                        for (other,) in db.execute("SELECT path FROM files WHERE size=?", (size,)):
+                            if os.path.samestat(st, os.lstat(other)):
+                                names.add(Path(other))
                     visited.update(names)
-                    if len(names) != st.st_nlink or canonical not in names:
+                    if len(names) != st.st_nlink or path not in names:
                         raise ValueError("Cannot establish the complete peer set")
                     if any(self.policy.blocked(p, self.state) for p in names):
                         continue
-                    protected = any(self.policy.protected(str(p)) for p in names)
-                    peer_paths = tuple(sorted(map(str, names)))
-                    self.stats["peers"] += len(names) - 1
-                    yield Entry(
-                        str(canonical),
-                        size,
-                        st.st_mtime_ns,
-                        fs.identity(canonical),
-                        peers=peer_paths,
-                        links=st.st_nlink,
-                        protected=protected,
-                        covered=names.issubset(bucket),
+                    covered = all(
+                        db.execute(
+                            "SELECT 1 FROM files WHERE size=? AND path=?", (size, str(p))
+                        ).fetchone()
+                        for p in names
                     )
-                except (OSError, ValueError) as exc:
-                    self._skip(path, exc)
+                    self.stats["peers"] += len(names) - 1
+                protected = any(self.policy.protected(str(p)) for p in names)
+                self.stats["local"] += 1
+                yield Entry(
+                    name,
+                    size,
+                    st.st_mtime_ns,
+                    fs.stat_identity(st),
+                    peers=tuple(sorted(map(str, names))),
+                    links=st.st_nlink,
+                    protected=protected,
+                    covered=covered,
+                )
+            except (OSError, ValueError) as exc:
+                self._skip(path, exc)
+
+    def _candidates(self, db, remote_sizes):
+        query = """SELECT files.size,path FROM candidates CROSS JOIN files
+                   WHERE files.size=candidates.size ORDER BY candidates.size"""
+        for size, paths in groupby(db.execute(query), key=lambda row: row[0]):
+            local = self._local(db, size, paths)
+            first = list(islice(local, 2))
+            if len(first) > 1 or size in remote_sizes:
+                yield from chain(first, local)
 
     def _remote(self, client, remote):
         for entry in client.inventory(remote):
@@ -207,56 +249,47 @@ class Scanner:
         for message in client.warnings:
             self._skip("Drive", message)
 
-    def _process(self, entries, quick, cache):
+    def _process(self, entries, quick, cache, stack, pools):
         def work(entry):
             try:
                 return entry, _read(entry, quick, cache)
             except (OSError, ValueError) as exc:
                 return entry, exc
 
-        with ThreadPoolExecutor(max_workers=self.jobs) as pool:
-            # Limit queued futures so a large collection does not create one per file.
-            for start in range(0, len(entries), 256):
-                for entry, result in pool.map(work, entries[start : start + 256]):
-                    if isinstance(result, Exception):
-                        self._skip(entry.path, result)
-                    else:
-                        yield entry, result
+        for batch in batched(entries, 256):
+            n = media.workers(batch, self.limits) if self.jobs == "auto" else self.jobs
+            if n not in pools:
+                pools[n] = stack.enter_context(ThreadPoolExecutor(max_workers=n))
+            for entry, result in pools[n].map(work, batch):
+                if isinstance(result, Exception):
+                    self._skip(entry.path, result)
+                else:
+                    yield entry, result
+
+    def _full(self, db, remote_sizes, stack, pools):
+        for batch in batched(self._candidates(db, remote_sizes), 256):
+            sample = []
+            for entry in batch:
+                if entry.size in remote_sizes or entry.size <= 2 * WINDOW:
+                    yield entry
+                else:
+                    sample.append(entry)
+            if sample:
+                for entry, (digest, _, _) in self._process(sample, True, None, stack, pools):
+                    self.stats["samples"] += 1
+                    catalog.store(db, "samples", entry, digest)
+        yield from catalog.repeated(db, "samples")
 
     def run(self, roots, *, client=None, remote=None) -> Scan:
+        self._reset()
         if not roots and not remote:
             raise ValueError("Specify at least one local path or --drive.")
+        if remote and client is None:
+            raise ValueError("A Drive client is required for remote scans.")
         self.policy.guard_state(self.state)
-        buckets = defaultdict(list)
-        for e in self._local(roots):
-            buckets[e.size].append(e)
-            self.stats["local"] += 1
-        if remote:
-            for e in self._remote(client, remote):
-                buckets[e.size].append(e)
-                self.stats["drive"] += 1
-        self.stats["indexed"] = self.stats["local"] + self.stats["drive"]
-
-        full, sample, evidence = [], [], []
-        for size, bucket in buckets.items():
-            if len(bucket) < 2:
-                continue
-            remote_size = any(e.source == "drive" for e in bucket)
-            for e in bucket:
-                if e.source == "drive":
-                    evidence.append(e)
-                elif remote_size or size <= 2 * WINDOW:
-                    full.append(e)
-                else:
-                    sample.append(e)
-        partial = defaultdict(list)
-        for entry, (digest, _, _) in self._process(sample, True, {}):
-            self.stats["samples"] += 1
-            partial[entry.size, digest].append(entry)
-        for matching in partial.values():
-            if len(matching) > 1:
-                full.extend(matching)
-
+        evidence = list(self._remote(client, remote)) if remote else []
+        self.stats["drive"] = len(evidence)
+        remote_sizes = {e.size for e in evidence}
         cache_file = self.state / "hashes.json"
         cache = {} if self.cache else None
         if self.cache and fs.checked(cache_file, missing=True).exists():
@@ -264,11 +297,24 @@ class Scanner:
             if not isinstance(cache, dict):
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
-        for entry, (digests, key, hit) in self._process(full, False, cache):
-            self.stats["hits" if hit else "hashed"] += 1
-            evidence.append(replace(entry, sha256=digests[0], md5=digests[1]))
-            if key:
-                refreshed[key] = digests
+        with catalog.inventory(self._walk(roots), self.state) as db, ExitStack() as stack:
+            pools = {}
+            db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in remote_sizes))
+            self.stats["local"] = db.execute(
+                "SELECT count(*) FROM files WHERE size NOT IN (SELECT size FROM candidates)"
+            ).fetchone()[0]
+            full = self._full(db, remote_sizes, stack, pools)
+            for entry, (digests, key, hit) in self._process(full, False, cache, stack, pools):
+                self.stats["hits" if hit else "hashed"] += 1
+                entry = replace(entry, sha256=digests[0], md5=digests[1])
+                if entry.size in remote_sizes:
+                    evidence.append(entry)
+                else:
+                    catalog.store(db, "digests", entry, entry.sha256)
+                if key:
+                    refreshed[key] = digests
+            evidence.extend(catalog.repeated(db, "digests"))
+        self.stats["indexed"] = self.stats["local"] + self.stats["drive"]
         groups = group_by_digest(evidence, self.policy.keep)
         self.stats["groups"] = len(groups)
         self.stats["potential"] = sum(g.potential for g in groups)

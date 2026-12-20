@@ -1,6 +1,7 @@
 """Command-line interface. Reading, planning and applying are separate operations."""
 
 import argparse
+import sqlite3
 import sys
 import webbrowser
 from contextlib import nullcontext
@@ -35,7 +36,11 @@ def _options(parser, *, quick=False):
 
 def _workers(parser):
     parser.add_argument(
-        "--jobs", type=int, choices=range(1, 5), default=1, help="Hash workers (default 1)"
+        "--jobs",
+        type=lambda s: s if s == "auto" else int(s),
+        choices=("auto", 1, 2, 3, 4),
+        default="auto",
+        help="Automatic storage detection or a fixed worker count",
     )
     parser.add_argument("--timeout", type=int, default=3600, help="Drive listing deadline in seconds")
 
@@ -315,7 +320,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
-    except (ValueError, RuntimeError, OSError, EOFError) as exc:
+    except (ValueError, RuntimeError, OSError, EOFError, sqlite3.Error) as exc:
         print(f"dedup: {exc or 'Missing input.'}", file=sys.stderr)
         return 1
 

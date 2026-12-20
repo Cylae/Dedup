@@ -89,5 +89,6 @@ The portable archive needs a Python interpreter. Node.js enables the optional of
 - [Commands and settings](docs/commands.md) explains scope, policies, approvals, exports and interactive selection.
 - [Design and upgrade notes](docs/design.md) covers the rewrite, safety boundaries and changes from DedupMaster Pro 3.1.
 - [Development guide](docs/development.md) explains the test suite, portable build and remaining validation limits.
+- [Validation report](docs/validation.md) covers the audit, interruption tests and Windows scan benchmarks.
 
 **Upgrading from 3.1** — Keep the old release available for its manifests. Version 4 uses a separate CLI, state directory and journal format. Recreate your protections and exclusions before applying a new plan.

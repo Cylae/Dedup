@@ -15,7 +15,7 @@ Review of the earlier implementation highlighted three practical risks. Separate
 | Volume-root quarantine or optional Shell recycling | Same-volume sibling quarantine with a unique ID per moved name. No Shell Recycle Bin backend. |
 | Robocopy with junction exclusions | Exclusive new file creation and content verification. Unsafe or unsupported source entries stop migration. |
 | Automatic Drive client shutdown and restart | Check for a stopped client before staging or restoring its cache |
-| Disk-specific worker selection | A conservative default of one worker and an explicit upper bound of four |
+| Disk-specific worker selection | Query the Windows seek penalty and bus once per drive per scan. Use one to four workers with an explicit override. |
 | Per-user state and automatic scan snapshots | Dedicated state under the working directory, optional digest cache and explicit reports |
 
 **Keep version 3.1 for existing recovery records.** Its PowerShell API, configuration, cached hashes and journal formats are incompatible with this version. Use the [previous source tree](https://github.com/Cylae/Dedup/tree/cf8cd9d) separately to finish outstanding recoveries. Preserve the old manifests, quarantine and backups. Re-enter protections, excluded roots and extensions using `configure`, then compare a fresh preview before any live run. Default exclusions keep the old quarantine and interrupted hardlink backups out of new scans.
@@ -23,12 +23,12 @@ Review of the earlier implementation highlighted three practical risks. Separate
 ## From names to actions
 
 1. **Constrain input.** Resolve Windows long names before checking policies. Validate existing ancestors and reject network or redirected devices, reparse points, offline files and recall placeholders. Apply saved exclusions together with per-scan additions.
-2. **Count physical files.** Group by size, collapse overlapping roots and collect hardlink names. Compare the observed link count with known names. One protected peer protects the whole file. An excluded peer removes it from consideration.
+2. **Index local names.** Reuse directory listing metadata and collapse overlapping paths by size and canonical name. For sizes with potential matches, check identity and collect hardlink names. Compare the observed link count with known names. One protected peer protects the whole file. An excluded peer removes it from consideration.
 3. **Filter candidates.** Unique sizes require no content reads. For purely local buckets over 128 KiB per file, sample the first and last 64 KiB. Only matching samples advance. Buckets that contain Drive objects bypass sampling because the server supplies full digests.
 4. **Group by complete evidence.** Local matches require SHA-256. A Drive entry with only MD5 can join an unambiguous equal-size MD5 group. Conflicting known SHA-256 values prevent a weak match. MD5-only evidence is weaker and marked in the explorer.
 5. **Choose survivors.** Rank protection first, then apply the selected preference and deterministic tie-breaks. The five strategies share the same planner. Manual decisions store paths so an index change cannot select a different copy.
 6. **Rebuild before execution.** Hash the canonical JSON plan and compare it to the supplied approval. Re-scan without using the cache and reproduce every row. Reject mismatches, repeated targets and survivor conflicts before opening a journal. Only freshly generated action objects reach execution.
-7. **Verify and record.** Re-open the survivor and target, check live identities, peer names, timestamps and content, then perform the journaled operation. A local file handle on Windows denies competing writes and deletion. The movable target handle permits its own verified rename. Read [recovery](recovery.md) for interruption behavior.
+7. **Verify and record.** Check live identities, peer names, timestamps and content before acting. On Windows, consecutive actions with the same local survivor share one open handle that denies writes and deletion. Dedup hashes that survivor once during the sequence and rechecks its metadata and names for subsequent actions. Each target gets a separate verification. The movable target handle permits its own verified rename. Read [recovery](recovery.md) for interruption behavior.
 
 ## State and limits
 
@@ -40,6 +40,8 @@ Review of the earlier implementation highlighted three practical risks. Separate
 | `sessions/` | Append-only JSON Lines history, one newly created file per batch. |
 | `writer.lock` | Persistent marker held exclusively during a write session. Its presence alone does not mean a writer is active. |
 
-The scanner keeps candidate metadata and group results in memory. Worker submission is bounded in chunks of 256. Large reports embed their data in a single HTML file and can consume considerable browser memory. A cache or report is an aid to review. Live execution always obtains fresh evidence.
+The local SQLite index starts in memory. Above 32,768 input names it moves to a private `.dedup-tmp-*` directory under the state directory or its nearest existing parent. Choose a trusted, writable location with free space. The index can contain paths, metadata and digests. Normal exit and handled failures remove it. A forced stop can leave scratch files behind. Dedup ignores them on later scans and never uses them for recovery.
+
+The scanner submits up to 256 entries per batch. Directory tracking, hardlink names, duplicate results, Drive metadata, local matches for Drive sizes and the optional JSON hash cache can still grow with the collection. Large reports embed their data in a single HTML file and can consume considerable browser memory. Live execution always obtains fresh evidence.
 
 The plan hash and journal checks detect inconsistent records. They provide no authentication against an attacker who controls the files and the approval channel. Use a private, trusted state directory. A writer using different state, a separate sync client or an application modifying a directory can race the operation. Directory migration is a series of verified copies and moves, without a volume snapshot. A remote path can change between the final check and the Trash request. Maintain an independent backup.

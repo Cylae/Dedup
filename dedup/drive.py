@@ -218,6 +218,7 @@ class Drive:
             yield from _rows(stream)
 
     def inventory(self, remote: str) -> list[Entry]:
+        self.warnings.clear()
         root = normalize(remote)
         self._backend(root)
         prefix = root if root.endswith(":") else root + "/"

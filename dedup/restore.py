@@ -73,12 +73,13 @@ def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
                     identity=row["identity"],
                 ):
                     mkdir(destination.parent)
+                    before_move = None
                     if row["action"] == "drivefs":
                         from .drivefs import ensure_stopped
 
-                        ensure_stopped()
+                        before_move = ensure_stopped
                     if tree:
-                        _stage(backup, destination, tree)
+                        _stage(backup, destination, tree, before_move=before_move)
                     else:
                         fs.rename(backup, destination)
                     result["status"] = "restored"

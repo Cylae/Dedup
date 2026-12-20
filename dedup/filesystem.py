@@ -126,6 +126,10 @@ def checked(path: str | Path, *, missing: bool = False) -> Path:
     elif ".." in requested.parts:
         raise ValueError("Use a path without parent traversal.")
     full = Path(os.path.abspath(requested))
+    if os.name == "nt" and full.drive != full.drive.upper():
+        # Normalize the drive too. FindFirstFile supplies canonical components
+        # below the root, while SQLite compares path strings byte for byte.
+        full = Path(full.drive.upper() + str(full)[len(full.drive) :])
     _cloud_check(full)
     if os.name == "nt":
         win32.volume(full)
@@ -167,7 +171,12 @@ def _info(path: Path) -> os.stat_result:
 
 def identity(path: Path) -> str:
     """Python 3.12 exposes Windows file IDs through st_ino, including ReFS IDs."""
-    info = _info(path)
+    return stat_identity(_info(path))
+
+
+def stat_identity(info: os.stat_result) -> str:
+    if not info.st_ino:
+        raise ValueError("Missing file identity")
     return f"{info.st_dev:x}:{info.st_ino:x}"
 
 

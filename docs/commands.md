@@ -27,12 +27,12 @@ These options work with `scan`, `compare`, `plan` and `one-click`.
 | `--exclude PATH` | Skip a local path or subtree completely. Repeat for additional mirrors and sync roots. |
 | `--exclude-ext EXT` | Skip the last suffix case-insensitively. Repeat as needed. `tmp` and `.TMP` are equivalent. |
 | `--allow-peers` | Allow quarantine of **all** names of a hardlinked target when every name is in scope. |
-| `--jobs 1..4` | Number of concurrent hashing workers. Start with one on rotational storage. |
+| `--jobs auto` or `--jobs 1` through `--jobs 4` | Automatic by default. Use one worker for rotational or unknown storage, two for detected nonrotational storage and four for NVMe. Mixed batches use the lowest limit. A number overrides detection. |
 | `--cache` | Read and refresh the digest cache in the state directory. A regular scan without this flag ignores the cache. |
 | `--drive REMOTE` | Add one direct Google Drive profile and optional folder. See [Drive setup](drive.md). |
 | `--timeout SECONDS` | Drive listing deadline from 1 through 86400. Default 3600. |
 
-Previews write only requested outputs. The one-click command always writes its review bundle. With `scan`, `compare` and `plan`, repeat `--report` for distinct, new filenames.
+Large previews need temporary space under the state directory or its nearest existing parent. See [storage limits](design.md#state-and-limits). The one-click command always writes its review bundle. With `scan`, `compare` and `plan`, repeat `--report` for distinct, new filenames.
 
 | Extension | Contents |
 | --- | --- |
