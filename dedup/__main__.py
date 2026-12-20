@@ -1,19 +1,35 @@
 """Command-line interface. Reading, planning and applying are separate operations."""
 
 import argparse
+import logging
 import sqlite3
 import sys
+import threading
 import webbrowser
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from . import __version__, audit, drive, execute, options, plan, progress, reports, trees
+from . import (
+    __version__,
+    audit,
+    diagnostics,
+    drive,
+    execute,
+    options,
+    picker,
+    plan,
+    progress,
+    reports,
+    trees,
+)
 from . import filesystem as fs
+from .diagnostics import log
+from .picker import choose_folder as _choose_folder
 from .restore import restore
-from .scan import Scanner
+from .scan import Scanner, recheck_duplicates
 from .storage import POLICIES, Policy, combine, encode, locked, publish, read_json, settings
 
 
@@ -71,6 +87,27 @@ def parser():
         p.set_defaults(command=name)
         p.add_argument("--state", default=".dedup", help="Private state directory (default ./.dedup)")
         p.add_argument("--json", action="store_true", help="Print the full result as JSON")
+        p.add_argument(
+            "--debug",
+            dest="log_level",
+            action="store_const",
+            const=logging.DEBUG,
+            help="Write detailed diagnostics to STATE/logs",
+        )
+        p.add_argument(
+            "--trace",
+            dest="log_level",
+            action="store_const",
+            const=diagnostics.TRACE,
+            help="Also log individual file paths and decisions (large, private logs)",
+        )
+        p.add_argument(
+            "--no-log",
+            dest="log_level",
+            action="store_const",
+            const=None,
+            help="Disable diagnostic logging, including in One-Click.cmd",
+        )
         if token:
             p.add_argument("--execute", choices=[token], help="Apply changes instead of previewing")
         return p
@@ -80,7 +117,18 @@ def parser():
         "Scan, compare, save a quarantine preview and open the offline report",
         aliases=("One-click", "One-Click"),
     )
-    quick.add_argument("--pick", action="store_true", help="Choose the folder with a dialog")
+    scope = quick.add_mutually_exclusive_group()
+    scope.add_argument("--pick", action="store_true", help="Choose the folder with a dialog")
+    scope.add_argument(
+        "--choose",
+        action="store_true",
+        help="Choose a folder, all local drives, or all drives with Google Drive",
+    )
+    scope.add_argument(
+        "--all-drives",
+        action="store_true",
+        help="Scan all eligible Windows drives together. Add --drive for Google Drive",
+    )
     quick.add_argument(
         "--no-open", action="store_true", help="Save the report without opening a browser"
     )
@@ -164,42 +212,70 @@ def _changes(args):
     return {key: getattr(args, key) for key in asdict(Policy())}
 
 
-def _choose_folder():
-    try:
-        import tkinter
-        from tkinter.filedialog import askdirectory
-    except ImportError as exc:
-        raise ValueError("Install Python with Tk, or pass a folder on the command line.") from exc
-    try:
-        window = tkinter.Tk()
-        try:
-            window.withdraw()
-            return askdirectory(parent=window, title="Dedup — choose a folder to review", mustexist=True)
-        finally:
-            window.destroy()
-    except tkinter.TclError as exc:
-        raise ValueError("Folder picker unavailable. Pass a folder on the command line.") from exc
+def _one_click_scope(args, state, saved) -> list[str] | None:
+    """Resolve the scope once, before customization. None means the user cancelled."""
+    if (args.pick or args.choose) and (args.paths or args.drive is not None):
+        raise ValueError("Use either the picker or explicit scan paths.")
+    if args.all_drives and args.paths:
+        raise ValueError("Use either --all-drives or explicit local paths.")
+    if args.choose or args.all_drives:
+        policy = combine(saved, _changes(args))
+        roots, skipped = fs.local_drives()
+        roots = [root for root in roots if not policy.blocked(Path(root), state)]
+        if args.choose:
+
+            def profiles():
+                return drive.Drive(min(args.timeout, 5), exclude=policy.exclude).profiles()
+
+            choice = picker.choose_scope(roots, profiles)
+            if choice is None:
+                return None
+            mode, args.drive = choice
+            if mode == "mixed" and not args.drive:
+                raise ValueError("Select a Google Drive profile for a combined scan.")
+            args.pick = mode == "folder"
+            args.all_drives = not args.pick
+        if args.all_drives:
+            if not roots:
+                raise ValueError("No eligible local drives found.")
+            args.paths = roots
+            return skipped
+    if args.pick:
+        folder = _choose_folder()
+        if not folder:
+            return None
+        args.paths = [folder]
+    elif not args.paths and args.drive is None:
+        args.paths = ["."]
+    return []
 
 
 def _scan(args, state, saved):
     quick = args.command == "one-click"
-    if quick:
-        if args.pick:
-            if args.paths or args.drive is not None:
-                raise ValueError("Use either the picker or explicit scan paths.")
-            folder = _choose_folder()
-            if not folder:
-                return {"cancelled": True}
-            args.paths = [folder]
-        if not args.paths and args.drive is None:
-            args.paths = ["."]
-        if args.min_size is None and not (state / "settings.json").exists():
-            args.min_size = 0
+    skipped_drives = _one_click_scope(args, state, saved) if quick else []
+    if skipped_drives is None:
+        return {"cancelled": True}
+    if quick and args.min_size is None and not (state / "settings.json").exists():
+        args.min_size = 0
     if args.customize and not options.customize(args, saved, state, _ask):
         return {"cancelled": True}
     policy = combine(saved, _changes(args))
+    if quick and args.all_drives and args.customize:
+        args.paths = [root for root in args.paths if not policy.blocked(Path(root), state)]
+        if not args.paths:
+            raise ValueError("No eligible local drives remain after exclusions.")
     remote = drive.normalize(args.drive) if args.drive is not None else None
     roots = sorted({str(fs.checked(p)) for p in args.paths})
+    log.debug(
+        "scope roots=%r drive=%r policy=%r jobs=%s cache=%s include_empty=%s allow_peers=%s",
+        roots,
+        remote,
+        policy,
+        args.jobs,
+        args.cache,
+        args.include_empty,
+        args.allow_peers,
+    )
     if quick:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         folder = fs.checked(state / "reviews" / f"{stamp}-{uuid4().hex[:8]}", missing=True)
@@ -227,7 +303,14 @@ def _scan(args, state, saved):
             cache=args.cache,
             progress=meter,
         ).run(roots, remote=remote, client=client)
+        if skipped_drives:
+            log.warning("skipped drives=%r", skipped_drives)
+            scan.stats["skipped"] += len(skipped_drives)
+            scan.warnings = (skipped_drives + scan.warnings)[:100]
         compare = args.command == "compare" or any(p.suffix.lower() == ".html" for p in outputs)
+        if compare:
+            recheck_duplicates(scan, policy.keep, progress=meter)
+        log.info("scan stats=%s comparison=%s", scan.stats, compare)
         data = reports.summary(
             scan, args.command, allow_peers=args.allow_peers, comparison=compare, progress=meter
         )
@@ -241,32 +324,61 @@ def _scan(args, state, saved):
                 ask=_ask,
                 show=lambda line: print(line, file=sys.stderr),
             )
-        doc, _ = plan.document(
-            state,
-            roots,
-            remote,
-            policy,
-            args.include_empty,
-            args.strategy,
-            args.allow_peers,
-            choices,
-            scan,
-        )
-        data["plan"] = doc
-        if save:
-            data.update(file=str(save), approval=plan.approval(doc))
-            publish(save, encode(doc, pretty=True))
+        with progress.display(args) as meter:
+            if meter:
+                meter.start("Planning", {"": 2 if save else 1}, "steps")
+            log.info("building plan strategy=%s groups=%d", args.strategy, len(scan.groups))
+            doc, _ = plan.document(
+                state,
+                roots,
+                remote,
+                policy,
+                args.include_empty,
+                args.strategy,
+                args.allow_peers,
+                choices,
+                scan,
+            )
+            data["plan"] = doc
+            log.info("plan actions=%d", len(doc["actions"]))
+            if meter:
+                meter.advance()
+            if save:
+                log.info("saving plan path=%r", str(save))
+                data.update(file=str(save), approval=plan.approval(doc))
+                publish(save, encode(doc, pretty=True))
+                if meter:
+                    meter.advance()
     data["reports"] = list(map(str, outputs))
     with progress.display(args) as meter:
         for output in meter.track("Saving", outputs, "reports") if meter and outputs else outputs:
+            log.info("export started path=%r", str(output))
             reports.export(output, data)
-    if quick and not args.no_open:
-        try:
-            if not webbrowser.open(outputs[0].as_uri()):
-                print("Open the saved HTML report in your browser.", file=sys.stderr)
-        except (OSError, webbrowser.Error) as exc:
-            print(f"Report saved. Browser launch failed: {exc}", file=sys.stderr)
     return data
+
+
+def _open_report(path, timeout=5):
+    """A stalled OS browser handoff must not hide a completed review."""
+    error = []
+
+    def launch():
+        try:
+            if not webbrowser.open(path.as_uri()):
+                error.append("No browser accepted the request.")
+        except Exception as exc:
+            error.append(str(exc))
+
+    log.info("browser launch path=%r", str(path))
+    browser = threading.Thread(target=launch, name="Browser", daemon=True)
+    browser.start()
+    browser.join(timeout)
+    if browser.is_alive():
+        error.append(f"No browser response after {timeout}s.")
+    if error:
+        log.warning("browser launch failed reason=%r", error[0])
+        print(f"Report saved. {error[0]} Open {path} manually.", file=sys.stderr)
+    else:
+        log.info("browser launch accepted")
 
 
 def _ask(prompt):
@@ -274,7 +386,7 @@ def _ask(prompt):
     return input()
 
 
-def dispatch(args):
+def dispatch(args, stack):
     state = fs.checked(args.state, missing=True)
     if not state.name or (state.exists() and not state.is_dir()):
         raise ValueError("Choose a dedicated state directory.")
@@ -295,6 +407,7 @@ def dispatch(args):
                 raise ValueError("Keep state outside both migration directories.")
 
     with locked(state) if live else nullcontext(settings(state)) as saved:
+        stack.enter_context(diagnostics.session(state, cmd, args.log_level, live))
         if cmd in ("scan", "compare", "plan", "one-click"):
             return _scan(args, state, saved)
         if cmd == "configure":
@@ -360,15 +473,20 @@ def dispatch(args):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        data = dispatch(args)
-        if not args.json and ("stats" in data or "plan" in data):
-            reports.show(data, limit=0 if args.summary else args.limit)
-        elif not args.json and args.command == "audit":
-            print(audit.to_text(data))
-        elif not args.json:
-            reports.status(data)
-        else:
-            print(encode(data, pretty=True).decode())
+        with ExitStack() as stack:
+            data = dispatch(args, stack)
+            log.info("printing result json=%s cancelled=%s", args.json, data.get("cancelled", False))
+            if not args.json and ("stats" in data or "plan" in data):
+                reports.show(data, limit=0 if args.summary else args.limit)
+            elif not args.json and args.command == "audit":
+                print(audit.to_text(data))
+            elif not args.json:
+                reports.status(data)
+            else:
+                print(encode(data, pretty=True).decode())
+            if args.command == "one-click" and not args.no_open and data.get("reports"):
+                sys.stdout.flush()
+                _open_report(Path(data["reports"][0]))
         return 0
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)

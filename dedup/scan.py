@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import stat
+import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from . import catalog, media
 from . import filesystem as fs
+from .diagnostics import TRACE, log
 from .model import Entry, Group, Scan
 from .progress import disk
 from .storage import Policy, encode, locked, publish, read_json
@@ -98,6 +100,35 @@ def assert_current(entry: Entry, path: Path, *, check_links=False):
         raise ValueError(f"File changed: {path}")
 
 
+def recheck_duplicates(scan: Scan, keep: str, *, progress=None) -> None:
+    """Give comparisons and their saved preview the same set of current copies."""
+    groups: list[Group] = []
+    before = scan.stats["skipped"]
+    for group in progress.track("Rechecking", scan.groups, "groups") if progress else scan.groups:
+        remaining = []
+        for entry in group.entries:
+            if entry.source == "local":
+                try:
+                    assert_current(entry, Path(entry.path), check_links=True)
+                except (OSError, ValueError) as exc:
+                    log.warning("recheck skipped path=%r reason=%r", entry.path, exc)
+                    scan.stats["skipped"] += 1
+                    if len(scan.warnings) < 100:
+                        scan.warnings.append(f"{entry.path}: {exc}")
+                    continue
+            remaining.append(entry)
+        if len(remaining) == len(group.entries):
+            groups.append(group)
+        elif len(remaining) > 1:
+            groups.extend(group_by_digest(remaining, keep))
+    if scan.stats["skipped"] == before:
+        return
+    groups.sort(key=lambda g: (-g.potential, g.id))
+    scan.groups = groups
+    scan.stats["groups"] = len(groups)
+    scan.stats["potential"] = sum(g.potential for g in groups)
+
+
 def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None, advance=None):
     path = Path(entry.path)
     with fs.lease(path, pinned=pinned) as stream:
@@ -156,6 +187,7 @@ class Scanner:
         self.warnings = []
 
     def _skip(self, path, error):
+        log.warning("skipped path=%r reason=%r", str(path), error)
         self.stats["skipped"] += 1
         if len(self.warnings) < 100:
             self.warnings.append(f"{path}: {error}")
@@ -168,6 +200,7 @@ class Scanner:
         seen = set()
         for value in roots:
             root = fs.checked(value)
+            log.debug("inventory root=%r", str(root))
             if self.policy.blocked(root, self.state):
                 raise ValueError(f"Excluded scan root: {root}")
             info = root.lstat()
@@ -180,6 +213,7 @@ class Scanner:
             if parent in seen:
                 continue
             seen.add(parent)
+            log.log(TRACE, "directory path=%r", parent)
             blocked = self.policy.child_filter(parent, self.state)
             try:
                 # On Windows the directory listing already contains size and attributes.
@@ -192,12 +226,15 @@ class Scanner:
                                 continue
                             directory = stat.S_ISDIR(info.st_mode)
                             if not directory and not self._size(info.st_size):
+                                log.log(TRACE, "filtered size=%d path=%r", info.st_size, item.path)
                                 continue
                             if blocked(item.name):
+                                log.log(TRACE, "excluded path=%r", item.path)
                                 continue
                             if directory:
                                 directories.append(Path(item.path))
                             else:
+                                log.log(TRACE, "indexed bytes=%d path=%r", info.st_size, item.path)
                                 yield info.st_size, item.path
                         except (OSError, ValueError) as exc:
                             self._skip(item.path, exc)
@@ -264,6 +301,14 @@ class Scanner:
                     )
                     self.stats["peers"] += len(names) - 1
                 protected = any(self.policy.protected(str(p)) for p in names)
+                log.log(
+                    TRACE,
+                    "candidate path=%r links=%d protected=%s covered=%s",
+                    name,
+                    st.st_nlink,
+                    protected,
+                    covered,
+                )
                 self.stats["local"] += 1
                 yield Entry(
                     name,
@@ -320,12 +365,31 @@ class Scanner:
             results = []
             with fs.scan_parents([entry.path for entry in chunk]) as pinned:
                 for entry in chunk:
+                    started = time.monotonic()
+                    log.log(
+                        TRACE, "read start path=%r bytes=%d sample=%s", entry.path, entry.size, quick
+                    )
                     try:
                         if full_pass and self.progress:
                             result = self._tracked_hash(entry, cache, pinned)
                         else:
                             result = _read(entry, quick, cache, pinned)
                         results.append((entry, result))
+                        elapsed = time.monotonic() - started
+                        log.log(
+                            TRACE,
+                            "read done path=%r cache_hit=%s elapsed=%.4fs",
+                            entry.path,
+                            result[2],
+                            elapsed,
+                        )
+                        if elapsed >= 2:
+                            log.debug(
+                                "slow read path=%r bytes=%d elapsed=%.3fs",
+                                entry.path,
+                                entry.size,
+                                elapsed,
+                            )
                     except (OSError, ValueError) as exc:
                         results.append((entry, exc))
                     if self.progress and not full_pass:
@@ -344,6 +408,15 @@ class Scanner:
             width = min(32, max(1, len(batch) // n))
             if not quick and largest > BLOCK:
                 width = 1
+            log.debug(
+                "batch files=%d largest=%d sample=%s full_pass=%s workers=%d chunk=%d",
+                len(batch),
+                largest,
+                quick,
+                full_pass,
+                n,
+                width,
+            )
             chunks = batched(batch, width)
             if n == 1:
                 results = map(work, chunks)
@@ -400,6 +473,9 @@ class Scanner:
         if remote and client is None:
             raise ValueError("A Drive client is required for remote scans.")
         self.policy.guard_state(self.state)
+        log.info(
+            "scan started roots=%r remote=%r jobs=%s cache=%s", roots, remote, self.jobs, self.cache
+        )
         if self.progress and remote:
             self.progress.start("Google Drive", unit="records")
         evidence = list(self._remote(client, remote)) if remote else []
@@ -415,6 +491,7 @@ class Scanner:
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
         with catalog.inventory(self._inventory(roots), self.state) as db, ExitStack() as stack:
+            log.debug("local inventory ready remote_sizes=%d", len(remote_sizes))
             pools: dict[int, ThreadPoolExecutor] = {}
             db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in remote_sizes))
             self.stats["local"] = db.execute(
@@ -430,6 +507,7 @@ class Scanner:
                 if key:
                     refreshed[key] = digests
             evidence.extend(catalog.repeated(db, "digests"))
+        log.debug("grouping entries=%d stats=%s", len(evidence), dict(self.stats))
         self.stats["indexed"] = self.stats["local"] + self.stats["drive"]
         groups = group_by_digest(evidence, self.policy.keep)
         self.stats["groups"] = len(groups)
@@ -437,4 +515,5 @@ class Scanner:
         if self.cache:
             with locked(self.state):
                 publish(cache_file, encode(refreshed), replace=True)
+        log.info("grouping done stats=%s", dict(self.stats))
         return Scan(groups, dict(self.stats), self.warnings)

@@ -6,7 +6,7 @@ Use Python 3.12 or later and run from the project root. Local file operations ar
 
 | Area | Responsibility |
 | --- | --- |
-| `dedup/__main__.py`, `One-Click.cmd` | Arguments, execution gates, folder picker and review bundle |
+| `__main__.py`, `picker.py`, `One-Click.cmd` | Arguments, execution gates, scope and folder dialogs, and review bundle |
 | `options.py`, `progress.py` | Interactive scan settings, size parsing, stderr progress and phase estimates |
 | `model.py`, `scan.py`, `plan.py` | Evidence, candidate filtering, digest grouping, strategies, interactive choices and plan reconstruction |
 | `catalog.py`, `media.py` | Temporary SQLite index and Windows storage detection |
@@ -51,6 +51,6 @@ The script launches a fresh Python process for each measurement and checks the r
 
 Tests create disposable workspaces below `.work/`. Real local operations include NTFS hardlinks, ACL differences, alternate streams, long paths, junction rejection, lock contention, quarantine, interrupted swaps, collision handling, cached edits with restored timestamps and verified directory migration. Fault injections model failed journal writes, conflicting records, failed link creation and corrupted copies. The Windows launcher is exercised with browser opening disabled. The folder picker and browser handoff are mocked.
 
-The Drive fixture runs as a subprocess over pipes. An optional integration test runs an installed rclone against a private local backend and verifies that Dedup rejects it for Drive operations. No account is necessary. Hardware and DriveFS client probes in the suite are simulated. Live cloud accounts, physical cross-volume migration, elevated device telemetry, native browser rendering and power interruption on real hardware require separate environment-specific validation.
+The Drive fixture runs as a subprocess over pipes. The combined One-click test uses two temporary roots and that fixture to check cross-source grouping, report generation and dry-run plan reconstruction. Where Tk is available, tests operate the scope dialog in a hidden window. An optional integration test runs an installed rclone against a private local backend and verifies that Dedup rejects it for Drive operations. No account is necessary. Hardware and DriveFS client probes in the suite are simulated. Live cloud accounts, physical cross-volume migration, elevated device telemetry, native browser rendering and power interruption on real hardware require separate environment-specific validation.
 
 When changing a mutation, add a success test and a failure after the intent has been flushed. Check the original data, surviving identity, reported journal and recoverability. When changing the plan schema or policy, test an old plan, new safeguards and a target that changes between preview and execution.

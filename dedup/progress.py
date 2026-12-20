@@ -1,5 +1,6 @@
 """Rate-limited stderr progress. No terminal dependency or control sequences in logs."""
 
+import logging
 import math
 import os
 import shutil
@@ -8,6 +9,8 @@ import threading
 import time
 from collections import Counter
 from contextlib import nullcontext
+
+from .diagnostics import log
 
 
 def duration(seconds):
@@ -30,10 +33,15 @@ def disk(path):
 
 def display(args):
     mode = getattr(args, "progress", "never")
-    if mode == "never" or sys.stderr is None or sys.stderr.closed:
-        return nullcontext()
-    tty = sys.stderr.isatty()
-    if mode == "auto" and (args.json or not tty):
+    tty = sys.stderr is not None and not sys.stderr.closed and sys.stderr.isatty()
+    if (
+        mode == "never"
+        or sys.stderr is None
+        or sys.stderr.closed
+        or (mode == "auto" and (args.json or not tty))
+    ):
+        if hasattr(args, "progress") and log.isEnabledFor(logging.DEBUG):
+            return Progress(None, False, 5, "drive")
         return nullcontext()
     return Progress(sys.stderr, tty and mode != "plain", args.progress_interval, args.progress_scope)
 
@@ -92,7 +100,7 @@ class Progress:
         self.finish()
 
     def _draw(self, key, now, final, stopped=False):
-        if self.stream is None or self.label is None:
+        if self.label is None:
             return
         if self.scope == "total" or "" in self.totals:
             key = ""
@@ -118,10 +126,13 @@ class Progress:
             else:
                 eta = duration(math.ceil((total - count) / rate)) if rate else "--:--"
         else:
-            bar = "[...]"
+            bar = "[done]" if final and not stopped else "[...]"
             eta = "--:--"
         timing = f"ETA {eta}" if not stopped and (total or not final) else ""
         line = f"{label}  {bar}  {quantity}  {timing}  {speed}  elapsed {duration(elapsed)}"
+        log.debug("progress %s", line)
+        if self.stream is None:
+            return
         try:
             if self.live:
                 width = max(1, shutil.get_terminal_size().columns - 1)

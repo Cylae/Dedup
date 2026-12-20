@@ -12,6 +12,12 @@ needs is embedded in the file. The page makes no network requests and cannot
 apply a plan. Keep the HTML and any CSV exports private. They can contain full
 paths, checksums, Drive object IDs and warning messages.
 
+Above 2,048 copies the page reads compressed blocks of up to 2,048 entries.
+Use a current browser with gzip `DecompressionStream` support. The page shows
+loading progress and checks the group and copy totals before displaying results.
+The HTML contains a plan summary. The complete saved actions remain in `plan.json`
+and `actions.csv` for one-click reviews.
+
 ## Find the copies that matter
 
 1. Check **Scan warnings** if present. The indexed and skipped counts refer to

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import drive
 from . import filesystem as fs
+from .diagnostics import log
 
 POLICIES = ("local", "drive", "oldest", "newest", "shortest")
 VAULT = ".dedup-quarantine"
@@ -102,6 +103,7 @@ def mkdir(path: Path) -> Path:
 def publish(path: Path, content: bytes, *, replace=False):
     """Only application-owned state may be replaced. User reports always need a new name."""
     path = fs.checked(path, missing=True)
+    log.debug("publish path=%r bytes=%d replace=%s", str(path), len(content), replace)
     temp = mkdir(path.parent) / f".dedup-tmp-{uuid.uuid4().hex}"
     with temp.open("xb") as stream:
         try:
@@ -119,6 +121,7 @@ def publish(path: Path, content: bytes, *, replace=False):
             os.replace(temp, path)
         else:
             fs.rename(temp, path)
+        log.info("saved path=%r bytes=%d", str(path), len(content))
     finally:
         temp.unlink(missing_ok=True)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import filesystem as fs
+from .diagnostics import log
 from .storage import VAULT, encode, mkdir, parse, single
 
 LOCAL = {"quarantine", "hardlink", "migrate", "drivefs"}
@@ -68,8 +69,17 @@ class Journal:
         }
         proof = _proof(intent)
         self._write({**intent, "proof": proof})
+        log.debug(
+            "journal intent id=%s action=%s source=%r destination=%r bytes=%d",
+            op,
+            action,
+            str(source),
+            str(destination),
+            size,
+        )
         yield op
         self._write({"v": 1, "id": op, "phase": "done", "proof": proof})
+        log.debug("journal done id=%s", op)
 
 
 def read(path: Path) -> list[dict]:

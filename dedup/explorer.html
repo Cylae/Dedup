@@ -39,6 +39,7 @@ header .row {min-height:4.2rem; padding-block:.8rem}
 .export {background:var(--teal); color:white; border-color:var(--teal)}
 .export:hover:enabled {background:#044f40}
 .intro {margin:2rem 0 1.2rem}
+#sources {flex-basis:100%; overflow-wrap:anywhere}
 h1 {font-size:clamp(1.75rem,4vw,2.25rem); line-height:1.2; letter-spacing:-.04em}
 .panel {overflow:hidden; background:var(--paper); border-radius:.9rem; border:1px solid var(--rule); box-shadow:0 2px 4px #18383806}
 .stats {display:grid; grid-template-columns:1.2fr 1fr 1fr 1.65fr; color:#dbebec; background:#123a3d; font-size:.9rem}
@@ -165,12 +166,17 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     </button>
   </div>
 </header>
-<main class="wrap">
+<div id="loading" class="wrap intro" role="status">
+  <h1>Duplicate explorer</h1>
+  <p id="load-status">Reading the offline report…</p>
+  <noscript>Enable JavaScript to explore these results offline.</noscript>
+</div>
+<main id="review" class="wrap" hidden>
   <div class="intro row">
     <h1>Duplicate explorer</h1>
     <p class="muted" id="scope">Offline scan report</p>
+    <p class="muted" id="sources" hidden></p>
   </div>
-  <noscript>Enable JavaScript to explore these results offline.</noscript>
   <details class="panel" id="plan" hidden>
     <summary id="plan-title"></summary>
     <div class="plan-content">
@@ -239,11 +245,11 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
   <footer class="muted small">Potential savings are logical estimates. This offline report cannot change files. Reloading clears the shortlist.</footer>
 </main>
 <script type="application/json" id="scan">@@DATA@@</script>
+@@PARTS@@
 <script>
 "use strict";
 const byId = id => document.getElementById(id);
-const scan = JSON.parse(byId("scan").textContent);
-byId("scan").remove();
+let scan;
 const pageSize = 25;
 const places = {local:"Local", mixed:"Mixed", drive:"Drive"};
 const count = new Intl.NumberFormat("en-US").format;
@@ -287,11 +293,15 @@ function describeScan() {
   if (scan.file && scan.approval && scan.plan) {
     byId("plan").hidden = false;
     byId("plan-title").textContent = "Saved " + scan.plan.strategy + " preview · "
-      + count(scan.plan.actions.length) + (scan.plan.actions.length === 1 ? " action" : " actions")
+      + count(scan.plan.actionCount) + (scan.plan.actionCount === 1 ? " action" : " actions")
       + " · No originals changed";
     byId("plan-files").hidden = scan.command !== "one-click";
     byId("plan-file").textContent = visible(scan.file);
     byId("plan-approval").textContent = scan.approval;
+    const sources = [...scan.plan.roots];
+    if (scan.plan.drive) sources.push("Google Drive (" + scan.plan.drive + ")");
+    byId("sources").textContent = "Scan scope · " + sources.map(visible).join(" · ");
+    byId("sources").hidden = false;
   }
   byId("scope").textContent = count(stats.indexed) + " indexed · " + count(stats.skipped) + " skipped";
   if (warnings.length) {
@@ -540,8 +550,51 @@ for (const [id,delta] of [["prev",-pageSize],["next",pageSize]]) {
     byId("groups").querySelector("button").focus({preventScroll:true});
   };
 }
-describeScan();
-filter();
+async function unpack() {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("Open this large report in a current version of Edge, Chrome or Firefox.");
+  }
+  let copies = 0;
+  const parts = document.querySelectorAll("script.part");
+  for (const [index,part] of parts.entries()) {
+    const status = "Loading part " + count(index+1) + " of " + count(parts.length)
+      + " · " + count(copies) + " of " + count(scan.packedCopies) + " copies loaded";
+    byId("load-status").textContent = status;
+    console.debug("[Dedup]", status);
+    const text = part.textContent;
+    part.textContent = "";
+    part.remove();
+    const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(text)
+      : Uint8Array.from(atob(text), c => c.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const groups = await new Response(stream).json();
+    for (const group of groups) {
+      const previous = scan.groups.at(-1);
+      if (previous && previous.id === group.id) previous.entries.push(...group.entries);
+      else scan.groups.push(group);
+      copies += group.entries.length;
+    }
+  }
+  if (copies !== scan.packedCopies || scan.groups.length !== scan.packedGroups) {
+    throw new Error("Incomplete scan data. Check the saved report.");
+  }
+}
+
+async function load() {
+  const start = performance.now();
+  scan = JSON.parse(byId("scan").textContent);
+  byId("scan").remove();
+  if (scan.packedCopies) await unpack();
+  describeScan();
+  filter();
+  byId("loading").hidden = true;
+  byId("review").hidden = false;
+  console.debug("[Dedup] Ready", scan.groups.length, "groups in", Math.round(performance.now()-start), "ms");
+}
+const ready = load().catch(error => {
+  console.error("[Dedup] Report load failed", error);
+  byId("load-status").textContent += " · Could not load the report. " + error.message;
+});
 </script>
 </body>
 </html>

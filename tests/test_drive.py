@@ -216,6 +216,18 @@ class Transport(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.client.inventory(FOLDER)
 
+    def test_picker_offers_only_valid_unique_drive_roots(self):
+        rows = [
+            dict(name=name, type="drive")
+            for name in ("Work", "my photos", "G", "inline,key=1", "a:b", "twice", "twice", "alias")
+        ]
+        rows += [
+            dict(name="other", type="local"),
+            dict(name="ALIAS", type="local", source="environment"),
+        ]
+        with patch.object(self.client, "_run", return_value=io.StringIO(json.dumps(rows))):
+            self.assertEqual(self.client.profiles(), ["my photos:", "Work:"])
+
     def test_only_one_attempt_even_after_a_failed_trash_request(self):
         (entry,) = self.client.inventory(FOLDER)
         os.environ["DEDUP_DRIVE_FIXTURE"] = "fail-trash"

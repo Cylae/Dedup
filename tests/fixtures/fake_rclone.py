@@ -30,7 +30,10 @@ def main(command, *args):
         if mode == "match":
             row["Hashes"] = {"sha256": hashlib.sha256(b"test").hexdigest()}
         if args[0].endswith(":"):
-            row = dict(Path="Photos", IsDir=True, ID="my-directory")
+            if "--recursive" in args:
+                row["Path"] = "Photos/" + row["Path"]
+            else:
+                row = dict(Path="Photos", IsDir=True, ID="my-directory")
         print("[")
         print(json.dumps(row))
         print("]")

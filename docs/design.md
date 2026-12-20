@@ -11,7 +11,7 @@ Review of the earlier implementation highlighted three practical risks. Separate
 | PowerShell launcher, module exports and generated script | Python CLI, optional installable console command and deterministic zipapp |
 | Menu or interactive AutoPilot | `one-click`, `compare` and `plan --review` |
 | Session token for a freshly selected plan | Separate `apply` command with the original plan's content hash |
-| Fixed disk discovery when no paths supplied | Explicit path or Drive scope, with current directory as the one-click convenience default |
+| Fixed disk discovery when no paths supplied | Choose all attached local drives in One-Click.cmd or use `one-click --all-drives`. The bare CLI command defaults to the current directory. |
 | Volume-root quarantine or optional Shell recycling | Same-volume sibling quarantine with a unique ID per moved name. No Shell Recycle Bin backend. |
 | Robocopy with junction exclusions | Exclusive new file creation and content verification. Unsafe or unsupported source entries stop migration. |
 | Automatic Drive client shutdown and restart | Check for a stopped client before staging or restoring its cache |
@@ -37,6 +37,7 @@ Review of the earlier implementation highlighted three practical risks. Separate
 | `settings.json` | Saved defaults. The parser rejects duplicate keys, unknown fields and invalid types. |
 | `hashes.json` | Optional cache refreshed with the latest scan's full-hash candidates. Keys include file identity, length, modification time and filesystem change time. |
 | `reviews/` | Timestamped one-click report, CSV and approval plan directories. |
+| `logs/` | [Diagnostic logs](commands.md#diagnostic-logs) for troubleshooting. Recovery never reads them. |
 | `sessions/` | Append-only JSON Lines history, one newly created file per batch. |
 | `writer.lock` | Persistent marker held exclusively during a write session. Its presence alone does not mean a writer is active. |
 

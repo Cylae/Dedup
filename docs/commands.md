@@ -8,11 +8,41 @@ Run `python -m dedup COMMAND --help` from the checkout. The portable form is `py
 python -m dedup scan D:\Photos E:\Archive --min-size 0 --protect D:\Photos\Originals
 python -m dedup compare D:\Photos --drive 'gdrive:Photos' --report choices.csv
 python -m dedup one-click D:\Photos E:\Archive --no-open
+python -m dedup one-click --choose --customize
+python -m dedup one-click --all-drives --drive 'gdrive:' --progress-scope total
 ```
 
-The local arguments can be files or directories. A Drive-only command needs just `--drive`. A regular scan, comparison or plan with no scope stops. The `one-click` command defaults to the current directory when both arguments are absent. It also accepts `--pick` to choose a folder interactively. Cancelling leaves the filesystem untouched.
+The local arguments can be files or directories. A Drive-only command needs just `--drive`. A regular scan, comparison or plan with no scope stops. The `one-click` command defaults to the current directory when no scope is supplied.
+
+Double-clicking `One-Click.cmd` runs `one-click --debug --choose --summary`. Choose a folder, all eligible local drives, or all local drives with a [Google Drive profile](drive.md). Cancel to exit before scanning. Use `--pick` for the folder dialog alone. Both dialogs replace explicit paths and `--drive`.
+
+Use `--all-drives` without local paths to discover Windows drive letters automatically. This includes attached fixed and removable disks. Each eligible volume is scanned once. Network drives, virtual cloud mounts, unavailable letters and SUBST aliases are skipped. Saved and per-run exclusions still apply. The report shows the selected roots and warns about skipped letters.
+
+Add `--drive 'gdrive:'` to include the full configured profile, or `--drive 'gdrive:Photos'` for a remote folder. Dedup reads Drive metadata first, then compares the local and remote files together. If no eligible local drive remains or the requested Drive listing fails, the combined run stops without publishing a review. The saved plan records the exact roots, so a later `apply` does not add newly attached disks.
 
 Every command accepts `--json` for machine-readable output and `--state PATH` for a dedicated local directory. The default is `.dedup` in the working directory. Keep this location private, separate from exclusions, and outside trees you intend to move. Users sharing a state directory share the writer lock.
+
+## Diagnostic logs
+
+Every command accepts `--debug`, `--trace` and `--no-log`. The last option wins. The Windows launcher enables `--debug` by default. Direct Python commands leave logging off unless requested.
+
+```powershell
+.\One-Click.cmd --choose --summary --trace
+python -m dedup scan D:\Photos --min-size 0 --debug --json > result.json
+```
+
+Dedup prints the log path on stderr and creates one UTF-8 file per run in `STATE\logs`. Logging starts after initial state and authorization checks. Even a preview or a cancelled picker can create a log. To watch the newest log from a second PowerShell window in this checkout, run
+
+```powershell
+$log = Get-ChildItem .dedup\logs\*.log | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Get-Content -LiteralPath $log.FullName -Encoding utf8 -Tail 30 -Wait
+```
+
+- `--debug` records UTC timestamps, scan settings, progress, skipped paths, worker batches, slow reads, rclone status, strategy counts, published sizes, browser launch and exceptions. A heartbeat records thread stacks every 15 seconds, including during long waits. Compare consecutive entries to locate a delay.
+- `--trace` also records per-file metadata, filters, reads, cache hits and proposed actions. Try a small folder first. Tracing can slow a scan and use several GB.
+- `--no-log` disables diagnostic files. Recovery journals remain active for live changes.
+
+Keep logs private. Redact personal paths and remote names before sharing excerpts. Logs stay until you remove them. A log write failure produces a warning and the command continues. For browser-side errors, check the message on the report and the `[Dedup]` entries in the browser's developer console with verbose messages enabled.
 
 ## Terminal controls
 

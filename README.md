@@ -6,15 +6,20 @@ Find identical files across local folders and Google Drive. Review a proposed su
 
 ## One-click review
 
-Double-click **[One-Click.cmd](One-Click.cmd)** and choose a folder. Dedup scans it once, opens the offline explorer in your browser and leaves the originals untouched. Cancel the picker to exit without a scan.
+Double-click **[One-Click.cmd](One-Click.cmd)** and choose **All local drives + Google Drive** to compare every eligible Windows drive with one [Google Drive profile](docs/drive.md). Check the drive letters and rclone profile, then select **Start scan**. If several profiles are available, select one first.
+
+Dedup compares copies across all selected sources in one run and opens a single offline report. Choose **Mixed** in the report to see groups containing both local and Drive copies. The originals stay in place.
+
+You can also choose **One folder** or **All local drives** without rclone. Cancel the picker to exit without a scan.
 
 From PowerShell in this checkout, you can also run the command directly.
 
 ```powershell
 python -m dedup one-click "$HOME\Downloads"
+python -m dedup one-click --all-drives --drive 'gdrive:'
 ```
 
-With no path, the command scans the current directory. Use `--no-open` to skip opening a browser. The picker requires Tk, included in the standard Windows Python installer. With fresh settings, one-click includes every nonempty file. A saved minimum or explicit `--min-size` takes precedence.
+Replace `gdrive:` with your configured profile. Running `python -m dedup one-click` with no arguments still scans the current directory. Use `--choose` to open the launcher dialog or `--no-open` to skip opening a browser. The picker requires Tk, included in the standard Windows Python installer. With fresh settings, one-click includes every eligible nonempty file. A saved minimum or explicit `--min-size` takes precedence.
 
 Each run creates a separate directory under `.dedup\reviews` with three files.
 
@@ -25,6 +30,16 @@ Each run creates a separate directory under `.dedup\reviews` with three files.
 | `plan.json` | Keep this with the approval hash shown in the report. Only the separate `apply` command can carry out the plan. |
 
 These files contain private paths. Keep them on a trusted local volume. A shortlist changes only what you see and export in the browser.
+
+## Troubleshoot a run
+
+`One-Click.cmd` writes a timestamped debug log under `.dedup\logs`. For a [detailed trace](docs/commands.md#diagnostic-logs) of individual files, run the following command. Traces contain private paths and can grow to several GB on a full disk scan.
+
+```powershell
+.\One-Click.cmd --choose --summary --trace
+```
+
+If the terminal finishes but the browser does not open, open the saved `report.html` directly. Large reports load in compressed parts and display progress.
 
 ## Customize a scan
 

@@ -12,11 +12,36 @@ from unittest.mock import patch
 from dedup import drive
 from dedup.__main__ import parser
 from dedup.reports import sheet
+from dedup.scan import Scanner
 from dedup.storage import parse
 from tests.support import ROOT, Sandbox
 
 
 class OneClick(Sandbox):
+    def test_temporary_directory_disappears_after_hashing(self):
+        temporary = self.write("tmp/apply_patch.bat")
+        original = self.write("original")
+        copy = self.write("copy")
+        run = Scanner.run
+
+        def remove_after_scan(scanner, *args, **kwargs):
+            scan = run(scanner, *args, **kwargs)
+            self.assertEqual(len(scan.groups[0].entries), 3)
+            temporary.unlink()
+            temporary.parent.rmdir()
+            return scan
+
+        with patch.object(Scanner, "run", remove_after_scan):
+            data = self.cli("one-click", self.files, "--no-open", "--protect", original)
+        self.assertEqual(data["stats"]["skipped"], 1)
+        self.assertIn(str(temporary), data["warnings"][0])
+        self.assertEqual(data["stats"]["potential"], copy.stat().st_size)
+        self.assertEqual(len(data["comparison"]), 5)
+        self.assertTrue(all(Path(report).is_file() for report in data["reports"]))
+        (action,) = data["plan"]["actions"]
+        self.assertEqual(action["target"]["path"], str(copy))
+        self.assertEqual(self.cli("apply", data["file"])["approval"], data["approval"])
+
     def test_one_click_produces_preview_bundle_and_does_not_scan_it_again(self):
         original = self.write("original.txt")
         copy = self.write("copy ♥ 文件.txt")
@@ -70,6 +95,8 @@ class OneClick(Sandbox):
             check=True,
         )
         self.assertEqual(json.loads(result.stdout)["stats"]["groups"], 1)
+        (log,) = (self.state / "logs").glob("*.log")
+        self.assertIn("level=DEBUG", log.read_text(encoding="utf-8"))
 
     def test_current_directory_default_in_portable_cli(self):
         from scripts.build import build

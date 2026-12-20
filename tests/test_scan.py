@@ -8,7 +8,7 @@ from unittest.mock import patch
 from dedup import filesystem as fs
 from dedup.model import Entry
 from dedup.plan import actions, compare, matches
-from dedup.scan import WINDOW, Scanner, group_by_digest, rank
+from dedup.scan import WINDOW, Scanner, group_by_digest, rank, recheck_duplicates
 from dedup.storage import Policy
 from tests.support import Sandbox
 
@@ -55,6 +55,28 @@ class Inventory(Sandbox):
         for i in reversed(range(16)):
             self.write(f"sub/{i}", bytes([i % 5]))
         self.assertEqual(self.scan(jobs=1), self.scan(jobs=4))
+
+    def test_changed_copy_leaves_no_group_at_comparison(self):
+        self.write("first")
+        copy = self.write("second")
+        scan = self.scan()
+        copy.write_bytes(b"changed")
+        recheck_duplicates(scan, "local")
+        self.assertEqual(scan.stats["skipped"], 1)
+        self.assertEqual(scan.stats["groups"], 0)
+        self.assertEqual(scan.stats["potential"], 0)
+        self.assertFalse(scan.groups)
+
+    def test_disappearance_during_comparison_does_not_stop_hardlink_checks(self):
+        a = self.write("first")
+        b = self.write("second")
+        transient = self.write("tmp/apply_patch.bat")
+        scan = self.scan()
+        transient.unlink()
+        transient.parent.rmdir()
+        rows = {row["strategy"]: row for row in compare(scan.groups)}
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows["hardlink"]["actions"], int(fs.linkable(a, b)))
 
     def test_existing_hardlinks_are_not_duplicates(self):
         a = self.write("alpha")
@@ -155,6 +177,15 @@ class Decisions(unittest.TestCase):
     def test_match_requires_distinct_identities(self):
         self.assertFalse(matches(self.a, replace(self.a, path="alias")))
         self.assertTrue(matches(self.a, replace(self.cloud, identity="a")))
+
+    def test_hardlink_batches_use_scanned_device_ids(self):
+        entries = [replace(self.a, path=name, identity=name) for name in ("1:a", "1:b", "2:a", "2:b")]
+        groups = group_by_digest(entries, "local")
+        rows = actions(groups, "hardlink", eligible=lambda a, b: True)
+        self.assertEqual(
+            [(r.survivor.identity, r.target.identity) for r in rows],
+            [("1:a", "1:b"), ("2:a", "2:b")],
+        )
 
     def test_independent_comparison_for_drive_only_groups(self):
         cloud2 = replace(self.cloud, identity="c", path="photos:F")

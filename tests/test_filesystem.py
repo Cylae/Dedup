@@ -78,6 +78,22 @@ class FileSystem(unittest.TestCase):
             allowed = self.root / "Synced locally"
             self.assertEqual(allowed, fs.checked(allowed, missing=True))
 
+    @unittest.skipUnless(WINDOWS, "Windows volume discovery")
+    def test_local_drives_skip_cloud_network_unavailable_and_duplicate_letters(self):
+        letters = [letter + ":\\" for letter in "CDEFGH"]
+        devices = {"C:": "disk1", "D:": "disk2", "H:": "disk1"}
+        with (
+            patch.object(os, "listdrives", return_value=letters[::-1]),
+            patch.object(fs, "_cloud_prefixes", return_value=("g:\\",)),
+            patch.object(
+                fs.win32, "volume", side_effect=["NTFS", "exFAT", OSError(), ValueError(), "NTFS"]
+            ),
+            patch.object(fs.win32, "device", side_effect=lambda root: devices[root.drive]),
+        ):
+            roots, skipped = fs.local_drives()
+        self.assertEqual(roots, letters[:2])
+        self.assertEqual([line[:3] for line in skipped], letters[2:])
+
     def test_unsafe_parent_blocks_even_missing_children(self):
         original = self.root / "original"
         original.mkdir()

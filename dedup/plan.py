@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import drive
 from . import filesystem as fs
+from .diagnostics import TRACE, log
 from .model import Action, Entry, Group, Scan
 from .scan import Scanner
 from .storage import Policy, combine, encode, policy_from
@@ -33,7 +34,8 @@ def _eligible(a: Entry, b: Entry) -> bool:
             and b.links == 1
             and fs.linkable(Path(a.path), Path(b.path))
         )
-    except (ValueError, OSError):
+    except (ValueError, OSError) as exc:
+        log.debug("link check failed survivor=%r target=%r reason=%r", a.path, b.path, exc)
         return False
 
 
@@ -70,8 +72,10 @@ def actions(
             volumes = defaultdict(list)
             for entry in members:
                 if entry.source == "local":
-                    # Group by device even if mount points share the same POSIX anchor.
-                    volumes[Path(entry.path).stat().st_dev].append(entry)
+                    # stat_identity already captured device:inode. A path can
+                    # disappear between strategies. linkable checks live pairs.
+                    device = entry.identity.partition(":")[0]
+                    volumes[device].append(entry)
             batches = volumes.values()
 
         for batch in batches:
@@ -98,6 +102,14 @@ def actions(
                 else:
                     continue
                 plan.append(Action(group.id, action, target, survivor))
+                log.log(
+                    TRACE,
+                    "strategy=%s action=%s target=%r survivor=%r",
+                    strategy,
+                    action,
+                    target.path,
+                    survivor.path,
+                )
     return plan
 
 
@@ -105,6 +117,7 @@ def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[di
     result = []
     eligible = lru_cache(maxsize=None)(_eligible)
     for strategy in progress.track("Comparing", STRATEGIES, "strategies") if progress else STRATEGIES:
+        log.debug("compare strategy=%s groups=%d", strategy, len(groups))
         rows = actions(groups, strategy, allow_peers=allow_peers, eligible=eligible)
         result.append(
             {
@@ -117,6 +130,7 @@ def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[di
                 },
             }
         )
+        log.info("comparison=%s eligibility_cache=%s", result[-1], eligible.cache_info())
     return result
 
 

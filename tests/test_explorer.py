@@ -2,6 +2,7 @@
 
 import base64
 import csv
+import gzip
 import hashlib
 import io
 import json
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import unittest
 from dataclasses import asdict
+from unittest.mock import patch
 
 from dedup.explorer import render
 from dedup.model import Entry
@@ -52,6 +54,29 @@ def report():
 
 
 class ExplorerTests(unittest.TestCase):
+    def test_large_group_round_trips_without_embedding_plan_actions(self):
+        data = report()
+        data["groups"][0]["entries"] = [
+            dict(data["groups"][0]["entries"][0], path=f"</script>文{i}") for i in range(19)
+        ]
+        data["plan"] = dict(strategy="quarantine", roots=[], drive=None, actions=["private decision"])
+        with patch("dedup.explorer.PART_SIZE", 7):
+            page = render(data)
+        meta = json.loads(page.split('id="scan">')[1].split("</script>")[0])
+        self.assertEqual(meta["plan"]["actionCount"], 1)
+        self.assertEqual(data["plan"]["actions"], ["private decision"])
+        self.assertNotIn("private decision", page)
+        self.assertEqual(meta["groups"], [])
+        self.assertEqual(meta["packedGroups"], len(data["groups"]))
+        entries = []
+        for chunk in re.findall(r'class="part">([^<]+)</script>', page):
+            part = json.loads(gzip.decompress(base64.b64decode(chunk)))
+            self.assertLessEqual(sum(len(g["entries"]) for g in part), 7)
+            entries.extend(e for g in part for e in g["entries"])
+        self.assertEqual(len(entries), meta["packedCopies"])
+        expected = [e for g in data["groups"] for e in g["entries"]]
+        self.assertEqual(entries, json.loads(json.dumps(expected)))
+
     def test_data_is_inert_and_round_trips(self):
         data = report()
         payload = "</sCrIpT><script>throw 1</script><!--\u2028\u202eÉλ@@DATA@@"
@@ -75,7 +100,16 @@ class ExplorerTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node is optional for testing the offline script")
     def test_browser_script_on_an_in_memory_dom(self):
-        page = render(report())
+        data = report()
+        data.update(
+            command="one-click",
+            file="plan.json",
+            approval="abc",
+            plan=dict(strategy="quarantine", actions=[], roots=["C:\\", "D:\\"], drive="archive:"),
+        )
+        with patch("dedup.explorer.PART_SIZE", 1):
+            page = render(data)
+        chunks = re.findall(r'class="part">([^<]+)</script>', page)
         ids = re.findall(r' id="([^"]+)"', page)
         self.assertEqual(len(ids), len(set(ids)))
         script = page.split("<script>")[1].split("</script>")[0]
@@ -83,6 +117,7 @@ class ExplorerTests(unittest.TestCase):
         # Keep this fixture small. Use real script functions, event handlers and CSV output.
         fixture = """
         const assert = require("node:assert/strict");
+        console.debug = () => {};
         class Element {
           children = []; attrs = {}; value = "";
           setAttribute(k,v) { this.attrs[k] = String(v) }
@@ -99,12 +134,19 @@ class ExplorerTests(unittest.TestCase):
         }
         const elements = Object.fromEntries(ids.map(id => [id,new Element()]));
         const document = {getElementById:id => elements[id], createElement:() => new Element(),
+                          querySelectorAll:() => chunks.map(textContent=>Object.assign(new Element(),{textContent})),
                           createElementNS:() => new Element()};
         elements.scan.textContent = json;
         elements.sort.value = "potential";
         """
         checks = r"""
+        ready.then(() => {
+        assert.equal(elements.review.hidden,false);
+        assert.equal(elements.loading.hidden,true);
+        assert.match(elements["plan-title"].textContent,/0 actions/);
         const rows = elements.groups;
+        assert.equal(elements.sources.hidden,false);
+        assert.equal(elements.sources.textContent,"Scan scope · C:\\ · D:\\ · Google Drive (archive:)");
         assert.equal(matches.length,28);
         assert.equal(matches[0].id,"group-26");
         assert.equal(rows.children.length,25);
@@ -162,8 +204,10 @@ class ExplorerTests(unittest.TestCase):
         scan.groups = [];
         filter();
         assert.equal(elements["empty-title"].textContent,"No duplicate groups found");
+        });
         """
         source = f"const ids = {json.dumps(ids)}, json = {json.dumps(payload)};\n"
+        source += f"const chunks = {json.dumps(chunks)};\n"
         result = subprocess.run(
             [shutil.which("node"), "-"],
             input=(source + fixture + script + checks).encode(),
@@ -177,3 +221,20 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]["PeerPathsJSON"]), ["a", "other/alias"])
         self.assertEqual(rows[1]["Path"], '\'  =IF("x",1,0)')
         self.assertEqual(rows[1]["Identity"], "'@remote")
+
+        failure = """
+        ready.then(() => {
+          assert.match(elements["load-status"].textContent, /Incomplete scan data/);
+          assert.notEqual(elements.loading.hidden,true);
+          assert.equal(elements.groups.children.length,0);
+          process.stdout.write("error displayed");
+        });
+        """
+        result = subprocess.run(
+            [shutil.which("node"), "-"],
+            input=(source + "chunks.pop();\n" + fixture + script + failure).encode(),
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout, b"error displayed")

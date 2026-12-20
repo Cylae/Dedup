@@ -167,6 +167,25 @@ def checked(path: str | Path, *, missing: bool = False, pinned=None) -> Path:
     return current
 
 
+def local_drives() -> tuple[list[str], list[str]]:
+    """Return one safe root per attached Windows volume and explain skipped letters."""
+    if os.name != "nt":
+        raise ValueError("Automatic drive discovery requires Windows. Pass local paths instead.")
+    volumes: dict[str, str] = {}
+    skipped = []
+    for letter in sorted(os.listdrives()):
+        try:
+            root = checked(letter)
+            device = win32.device(root)
+            if device in volumes:
+                skipped.append(f"{letter} is another name for {volumes[device]}")
+                continue
+            volumes[device] = str(root)
+        except (OSError, ValueError) as exc:
+            skipped.append(f"{letter} skipped as a local drive ({exc})")
+    return list(volumes.values()), skipped
+
+
 def _info(path: Path) -> os.stat_result:
     info = path.lstat()
     if unsafe(info) or not info.st_ino:

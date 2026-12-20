@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 
+from .diagnostics import TRACE, log
 from .filesystem import checked
 from .model import Entry
 
@@ -168,6 +169,7 @@ class Drive:
             attempts,
         ]
         timeout = self.timeout if "--recursive" in args else min(self.timeout, 120)
+        log.debug("rclone start operation=%s timeout=%ds attempts=%s", args[0], timeout, attempts)
         with subprocess.Popen(
             command,
             env=env,
@@ -191,6 +193,7 @@ class Drive:
                     raise OSError("Cannot read rclone output.")
                 yield process.stdout
                 status = process.wait()
+                log.debug("rclone exit operation=%s status=%d", args[0], status)
                 if status:
                     raise OSError(f"rclone {args[0]} exited with status {status}.")
             finally:
@@ -201,19 +204,40 @@ class Drive:
                 if expired.is_set():
                     raise TimeoutError(f"rclone {args[0]} timed out after {timeout} seconds.")
 
-    def _backend(self, path: str) -> None:
-        name = path.partition(":")[0]
+    def _remotes(self) -> list[dict]:
         with self._run("listremotes", "--json") as stream:
             remotes = json.load(stream, object_pairs_hook=_unique)
         if not isinstance(remotes, list) or not all(isinstance(r, dict) for r in remotes):
             raise ValueError("Invalid rclone remote list.")
+        return remotes
+
+    @staticmethod
+    def _direct(remotes: list[dict], name: str) -> bool:
         matches = [
             r
             for r in remotes
             if r.get("name") == name
             or (r.get("source") == "environment" and str(r.get("name")).casefold() == name.casefold())
         ]
-        if len(matches) != 1 or matches[0].get("type") != "drive":
+        return len(matches) == 1 and matches[0].get("type") == "drive"
+
+    def profiles(self) -> list[str]:
+        """Offer only unambiguous Drive roots. Recheck the backend at scan time."""
+        remotes = self._remotes()
+        roots = []
+        for remote in remotes:
+            name = remote.get("name")
+            if not isinstance(name, str) or ":" in name or not self._direct(remotes, name):
+                continue
+            try:
+                roots.append(normalize(name + ":"))
+            except ValueError:
+                continue
+        return sorted(roots, key=str.casefold)
+
+    def _backend(self, path: str) -> None:
+        name = path.partition(":")[0]
+        if not self._direct(self._remotes(), name):
             raise ValueError(f"{name} must identify one direct Google Drive backend.")
 
     def _list(self, path: str, *options: str) -> Iterator[dict]:
@@ -235,6 +259,7 @@ class Drive:
                 self.progress.advance()
             # Even a row without a checksum can make a name or ID ambiguous.
             relative = row.get("Path")
+            log.log(TRACE, "Drive record=%d path=%r size=%r", total, relative, row.get("Size"))
             if isinstance(row.get("ID"), str):
                 ids[row["ID"]] += 1
             if (
@@ -249,9 +274,13 @@ class Drive:
             try:
                 if normalize(path) == path:
                     candidates.append(_entry(path, row))
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError) as exc:
+                log.log(TRACE, "Drive rejected path=%r reason=%r", path, exc)
                 continue
         entries = [e for e in candidates if names[e.path] == 1 and ids[e.identity] == 1]
+        log.info(
+            "Drive inventory records=%d candidates=%d accepted=%d", total, len(candidates), len(entries)
+        )
         if skipped := total - len(entries):
             self.warnings.append(f"Skipped {skipped} ambiguous or incomplete Drive records in {root}.")
         return entries
