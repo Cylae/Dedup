@@ -16,6 +16,7 @@ from .scan import Scanner
 from .storage import Policy, combine, encode, policy_from
 
 STRATEGIES = ("quarantine", "hardlink", "trash", "smart-quarantine", "smart-trash")
+ONE_CLICK_OPTIONS = ("ask", "report-only", *STRATEGIES)
 
 
 def matches(a: Entry, b: Entry) -> bool:
@@ -41,12 +42,18 @@ def _eligible(a: Entry, b: Entry) -> bool:
 
 
 def actions(
-    groups: Sequence[Group], strategy: str, *, allow_peers=False, choices=None, eligible=_eligible
+    groups: Sequence[Group],
+    strategy: str,
+    *,
+    allow_peers=False,
+    choices=None,
+    eligible=_eligible,
+    progress=None,
 ) -> list[Action]:
     if strategy not in STRATEGIES:
         raise ValueError("Unknown cleanup strategy.")
     plan = []
-    for group in groups:
+    for group in progress.track("Planning", groups, "groups") if progress else groups:
         members: Sequence[Entry] = group.entries
         if choices is not None:
             choice = choices.get(group.id)
@@ -82,7 +89,9 @@ def actions(
         for batch in batches:
             survivor = batch[0]
             capacity = 1023 - survivor.links
-            for target in batch[1:]:
+            for index, target in enumerate(batch[1:]):
+                if progress and index % 64 == 0:
+                    progress.checkpoint()
                 if target.protected or not target.covered or not matches(survivor, target):
                     continue
                 if target.source == "drive":
@@ -114,7 +123,7 @@ def actions(
     return plan
 
 
-def _link_checks(groups):
+def _link_checks(groups, progress=None):
     paths = []
     for group in groups:
         devices = defaultdict(list)
@@ -127,6 +136,8 @@ def _link_checks(groups):
     profiles = {}
     for _, siblings in groupby(sorted(paths), key=os.path.dirname):
         for batch in batched(siblings, 128):
+            if progress:
+                progress.checkpoint()
             with fs.scan_parents(batch) as pinned:
                 for name in batch:
                     profiles[name] = fs.link_profile(Path(name), pinned=pinned)
@@ -148,7 +159,9 @@ def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[di
     if progress:
         progress.start("Comparing", {"": len(groups)}, "groups")
     for batch in batched(groups, 256):
-        eligible = _link_checks(batch)
+        if progress:
+            progress.checkpoint()
+        eligible = _link_checks(batch, progress)
         for totals in result:
             rows = actions(batch, totals["strategy"], allow_peers=allow_peers, eligible=eligible)
             totals["actions"] += len(rows)
@@ -227,8 +240,10 @@ def document(
     scan: Scan,
     *,
     file_type="all",
+    progress=None,
 ):
-    rows = actions(scan.groups, strategy, choices=choices, allow_peers=allow_peers)
+    rows = actions(scan.groups, strategy, choices=choices, allow_peers=allow_peers, progress=progress)
+    decisions = progress.track("Preparing", rows, "actions") if progress else rows
     data = {
         "format": "dedup-plan-1",
         "state": str(state),
@@ -239,7 +254,7 @@ def document(
         "strategy": strategy,
         "allow_peers": allow_peers,
         "choices": choices,
-        "actions": [asdict(r) for r in rows],
+        "actions": [asdict(r) for r in decisions],
     }
     if file_type != "all":
         data["file_type"] = filetypes.selection(file_type)
@@ -315,6 +330,7 @@ def rebuild(
         data["choices"],
         scan,
         file_type=file_type,
+        progress=progress,
     )
     if encode(fresh) != encode(data):
         raise ValueError("The plan has changed. Review a fresh preview before executing.")

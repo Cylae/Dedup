@@ -44,12 +44,12 @@ def _verified(entry: Entry, client, expected: set[Path], *, target: Path | None 
         yield
 
 
-def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool):
+def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool, progress=None):
     targets = {r.target.key for r in rows}
     if len(targets) != len(rows) or targets.intersection(r.survivor.key for r in rows):
         raise ValueError("Repeated target or a survivor is also a target.")
     capacity: Counter[tuple[str, str]] = Counter()
-    for row in rows:
+    for row in progress.track("Validating", rows, "actions") if progress else rows:
         a, b = row.survivor, row.target
         if not matches(a, b) or b.protected or not b.covered:
             raise ValueError(f"Ineligible target or mismatched pair: {b.path}")
@@ -107,9 +107,11 @@ def _swap(a: Entry, b: Entry, path: Path, backup: Path, names: set[Path]):
 
 
 def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peers: bool, progress=None):
-    validate(rows, policy, state, allow_peers)
+    validate(rows, policy, state, allow_peers, progress)
     if not rows:
         return {"completed": 0, "journal": None}
+    if progress:
+        progress.checkpoint()
     additions: defaultdict[tuple[str, str], set[Path]] = defaultdict(set)
     # Retain exactly one Windows survivor lease. It denies writes and deletes through
     # every name of the file. POSIX advisory locks and Drive metadata need fresh reads.

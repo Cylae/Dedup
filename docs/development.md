@@ -6,8 +6,8 @@ Use Python 3.12 or later and run from the project root. Local file operations ar
 
 | Area | Responsibility |
 | --- | --- |
-| `__main__.py`, `picker.py`, `One-Click.cmd` | Arguments, execution gates, scope and folder dialogs, and review bundle |
-| `options.py`, `filetypes.py`, `progress.py` | Interactive scan settings, shared extension map, size parsing, stderr progress and phase estimates |
+| `__main__.py`, `picker.py`, `One-Click.cmd` | Arguments, execution gates, scope selection, strategy comparison and plan confirmation |
+| `options.py`, `filetypes.py`, `progress.py`, `terminal.py` | Interactive settings, extension map, size parsing, keyboard controls, responsive output and phase estimates |
 | `model.py`, `scan.py`, `plan.py` | Evidence, candidate filtering, digest grouping, strategies, interactive choices and plan reconstruction |
 | `catalog.py`, `media.py` | Temporary SQLite index and Windows storage detection |
 | `storage.py`, `filesystem.py`, `win32.py` | Policy validation, strict JSON, file publication, safe paths, handles and locks |
@@ -21,13 +21,15 @@ Python filenames in the table are relative to `dedup/`. Tests are in `tests/`.
 ## Run the checks
 
 ```powershell
-python -B -m unittest discover -v
+python -B -W error -m unittest discover -v
 python -B examples/preview.py
 python -B scripts/build.py
 python -B -I dist/dedup.pyz --version
 ```
 
 The suite uses the standard library. If Node.js is available, a small in-memory DOM fixture runs the explorer's embedded script and checks filtering, pagination, shortlist behavior and CSV output. Without Node that check is skipped. Ruff is optional for local development.
+
+Windows CI runs Python 3.12, 3.13 and 3.14. Run `tests.test_controls` separately to check active-time estimates, console resizing, keyboard shutdown, Drive cancellation and stopping a live batch between actions. Add checkpoints before the next safe unit of work. Avoid pausing or cancelling between a journal intent and the matching file operation.
 
 ```powershell
 ruff check --no-cache
@@ -51,6 +53,8 @@ The script launches a fresh Python process for each measurement and checks the r
 
 Tests create disposable workspaces below `.work/`. Real local operations include NTFS hardlinks, ACL differences, alternate streams, long paths, junction rejection, lock contention, quarantine, interrupted swaps, collision handling, cached edits with restored timestamps and verified directory migration. Fault injections model failed journal writes, conflicting records, failed link creation and corrupted copies. The Windows launcher is exercised with browser opening disabled. The folder picker and browser handoff are mocked.
 
-The Drive fixture runs as a subprocess over pipes. The combined One-click test uses two temporary roots and that fixture to check cross-source grouping, report generation and dry-run plan reconstruction. Where Tk is available, tests operate the scope dialog in a hidden window. An optional integration test runs an installed rclone against a private local backend and verifies that Dedup rejects it for Drive operations. No account is necessary. Hardware and DriveFS client probes in the suite are simulated. Live cloud accounts, physical cross-volume migration, elevated device telemetry, native browser rendering and power interruption on real hardware require separate environment-specific validation.
+The Drive fixture runs as a subprocess over pipes. The combined One-click test uses two temporary roots and that fixture to check cross-source grouping, report generation and dry-run plan reconstruction. Where Tk is available, tests operate the scope, strategy and confirmation dialogs in hidden windows. Guided review tests cover cancellation, edits to plans and files, explicit approval, local quarantine and restoration.
+
+An optional integration test runs an installed rclone against a private local backend and verifies that Dedup rejects it for Drive operations. No account is necessary. Hardware and DriveFS client probes in the suite are simulated. Live cloud accounts, physical cross-volume migration, elevated device telemetry, native browser rendering and power interruption on real hardware require separate environment-specific validation.
 
 When changing a mutation, add a success test and a failure after the intent has been flushed. Check the original data, surviving identity, reported journal and recoverability. When changing the plan schema or policy, test an old plan, new safeguards and a target that changes between preview and execution.

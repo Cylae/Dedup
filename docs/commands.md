@@ -55,12 +55,28 @@ python -m dedup scan D:\Photos --progress plain --json 2> progress.log > result.
 
 `--customize` opens an English menu for `scan`, `compare`, `plan` and `one-click`. If a regular scan lacks a scope, the menu prompts for a path. One-click keeps its current-directory default. Choose an option number, type the new value, then press Enter at the menu to begin. Enter `q` to cancel before scanning. The menu edits this run only. Saved protections and exclusions stay in effect. See [Save defaults](#save-defaults) to change future runs.
 
+### Live shortcuts
+
+When both the keyboard and progress stream are attached to a terminal, Dedup displays the shortcuts before work begins. Press one key without Enter. Dialogs and line prompts have their own controls.
+
+| Key | Effect |
+| --- | --- |
+| `P` or Space | Pause or resume. The local readers and Drive inventory share the pause. The clock stops immediately. Workers finish their current block or safe unit of work. |
+| `Q` | Request a cooperative stop, including when paused. Stop a blocked rclone inventory and release waiting workers. |
+| `V` | Toggle the active drive and combined counters for the current progress session. Counts survive the switch. |
+| `H` or `?` | Show the key guide again. |
+
+An in-flight OS call, report export or journaled action may need to finish before a request takes effect. Stopping does not undo completed actions. If the batch has started, keep the journal path and [check recovery](recovery.md). A stopped migration can leave a partially populated destination. Inspect it before retrying. Use `Ctrl+C` for an interrupt if needed.
+
+Dedup reads no shortcuts with `--no-keys`, `--json`, plain or disabled progress, or redirected input or stderr. The adaptive display shortens the bar and drops lower-priority fields as the window narrows. Set `NO_COLOR` to disable color. Diagnostic logs and machine-readable output stay free of terminal formatting.
+
 | Control | Behavior |
 | --- | --- |
 | `--progress auto` | Default. Update one line on an interactive stderr stream. Stay silent with `--json` or redirected stderr. |
 | `--progress always` | Show progress even with JSON. Use separate lines when stderr is redirected. |
 | `--progress plain` | Write a line for each update, suitable for logs. |
 | `--progress never` | Disable progress. Warnings and explicit prompts remain visible. |
+| `--no-keys` | Keep progress visible without consuming keyboard input. |
 | `--progress-interval SECONDS` | Update at most once per interval during a phase. Default 0.25, range 0.05 to 60. Phase starts and ends always print when enabled. |
 | `--progress-scope drive` | Show the active Windows drive and finish each scan phase with a line per participating drive. Non-Windows local paths share a single label. |
 | `--progress-scope total` | Combine drives in a single phase estimate. |
@@ -68,7 +84,11 @@ python -m dedup scan D:\Photos --progress plain --json 2> progress.log > result.
 
 The scan commands and `apply` accept these controls. `restore`, `migrate` and `drivefs` accept the progress mode and interval. Progress goes to stderr. Use `--json` for structured results on stdout.
 
-During indexing and Drive discovery, the total is unknown and the display shows `ETA --:--`. Checking counts candidate names, including names later skipped or collapsed into hardlink peers. Hashing counts logical bytes for matching samples, including bytes resolved by cache hits or skipped after an error. Rates and ETAs use the current phase's elapsed time. They can fluctuate with file sizes and competing I/O. A full bar means this phase has processed its queue. Check the final warnings and skipped count.
+### Reading the ETA
+
+ETA covers the displayed drive or combined queue **for the current phase**. Dedup divides the remaining work by the rate measured over roughly the last 12 active seconds and rounds up to whole seconds. A volume joining later gets its own baseline. Pausing freezes the active clock and the recursive Drive listing deadline. The display shows `ETA --:--` during discovery, before a rate is available or after eight active seconds without progress. A completed queue with a known positive total shows `00:00`.
+
+Checking counts candidate names, including names later skipped or collapsed into hardlink peers. Hashing counts logical bytes for matching samples and large local files with a Drive size match, including bytes resolved by cache hits or skipped after an error. Other phases use groups, actions or files. Unequal file sizes, cache hits, network delays and changes in I/O load affect the estimate. A full bar means this phase has processed its queue. Check the final warnings and skipped count.
 
 ## Scan options
 
@@ -118,6 +138,9 @@ Review skipped counts and warnings before acting. A skipped file has not been es
 
 ```powershell
 python -m dedup plan D:\Photos --strategy quarantine --save photos.plan.json --report proposed.csv
+python -m dedup one-click D:\Photos --strategy ask
+python -m dedup one-click D:\Photos --strategy smart-quarantine --review
+python -m dedup one-click --all-drives --drive 'gdrive:' --strategy report-only
 python -m dedup apply photos.plan.json
 ```
 
@@ -131,9 +154,19 @@ python -m dedup apply photos.plan.json
 
 A protected survivor cannot become a hardlink source because writes through another name would change it. Protected targets are always omitted. Drive and local paths may belong to one group. For example, with `--keep drive`, quarantine can move the **last local copy** if a verified Drive copy survives. Use `--protect` to preserve required offline copies.
 
+### One-click decisions
+
+The launcher and `one-click --choose` default to `--strategy ask`. Choose a survivor preference before scanning. After the scan, the dialog compares eligible actions under that preference. Logical size counts the affected data. Quarantine and Drive Trash retain the bytes. A manual selection can change those counts.
+
+The dialog suggests **Report only** if a group relies on MD5, a mixed group prefers a Drive survivor, or quarantine has no eligible targets. Otherwise it suggests a local quarantine preview. Closing this dialog or finding no duplicate groups in ask mode produces only the HTML report and `matches.csv`.
+
+For a nonempty plan, the guided flow opens a separate confirmation window alongside the report. Check the full list and all hardlink names. Close the window to keep the preview. To apply, paste the complete hash from the original preview and click **Recheck and apply**. This starts the same locked, fresh scan and verification as `apply PLAN --execute HASH`. A batch can stop after some operations succeed. Inspect the journal before retrying.
+
+Without `--choose` or `--strategy ask`, the CLI only saves a preview and defaults to quarantine. Explicit `--strategy report-only` skips the plan and cannot be combined with `--review`. Neither `--json` nor `--no-open` permits interactive application. One-click does not accept `--execute`.
+
 ### Decide group by group
 
-Add `--review` to `plan` and read each numbered group. Type one number to keep that entry and select other eligible targets. Type `2 1 4` to keep entry 2 and select only entries 1 and 4. Press Enter to skip, or `q` to finish with preceding decisions. Review the final action list before authorizing it. A protection or blocked hardlink cannot be overridden through this prompt.
+Add `--review` to `plan` or `one-click` and read each numbered group. Type one number to keep that entry and select other eligible targets. Type `2 1 4` to keep entry 2 and select only entries 1 and 4. Press Enter to skip, or `q` to finish with preceding decisions. Review the final action list before authorizing it. A protection or blocked hardlink cannot be overridden through this prompt.
 
 `apply PLAN` rechecks the proposal. `apply PLAN --execute HASH` performs it. Use the complete approval hash from the original trusted preview. An unchanged JSON layout is unnecessary because the approval covers the canonical data. A stale plan needs a fresh review. Details are in the [recovery guide](recovery.md).
 
@@ -149,4 +182,4 @@ python -m dedup configure --clear exclude-ext --execute SAVE
 
 `configure` accepts `--min-size`, `--keep`, `--protect`, `--exclude` and `--exclude-ext`. Supplied list settings replace the corresponding saved lists. Omitted settings persist. Clear individual lists with `--clear protect`, `--clear exclude` or `--clear exclude-ext`. Local paths become absolute when saved. A scan adds its per-run protections and exclusions to saved safeguards. Settings cannot enable execution.
 
-The CLI returns 0 on success, 1 for an operational error, 2 for invalid command syntax and 130 on a keyboard interrupt outside a journaled batch. A successful inspection can include warnings, unavailable entries and collisions. Check the returned details.
+The CLI returns 0 on success, 1 for an operational error, 2 for invalid command syntax and 130 for a cooperative stop or keyboard interrupt outside a journaled batch. An interrupted journaled operation can report a batch error with its journal path. A successful inspection can include warnings, unavailable entries and collisions. Check the returned details.

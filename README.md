@@ -8,7 +8,12 @@ Find identical files across local folders and Google Drive. Review a proposed su
 
 Double-click **[One-Click.cmd](One-Click.cmd)** and choose **All local drives + Google Drive** to compare every eligible Windows drive with one [Google Drive profile](docs/drive.md). Check the drive letters and rclone profile, then select **Start scan**. If several profiles are available, select one first.
 
-Dedup compares copies across all selected sources in one run and opens a single offline report. Choose **Mixed** in the report to see groups containing both local and Drive copies. The originals stay in place.
+Choose which copy to keep. Protected files take priority over your preference. Dedup compares copies across all selected sources in one run.
+
+1. After scanning, compare the action counts and sizes in **Review duplicates**. Choose **Report only** or preview a [cleanup strategy](docs/commands.md#choose-a-strategy). Quarantine keeps recoverable local copies. Hardlinks share future edits. Restore Drive Trash through Google Drive.
+2. To select individual files, tick the group review box before saving the preview. The terminal lets you pick which copies to keep and which to target.
+3. Check **In saved plan** in the offline report and review the exact actions in **Confirm saved plan**. Choose **Keep preview only** to stop here. Filtering the report never changes the plan.
+4. To proceed after making a backup, expand the saved preview in the report, copy its full approval hash into the confirmation window and click **Recheck and apply**. Dedup starts a separate verified apply session. Save the recovery journal path.
 
 You can also choose **One folder** or **All local drives** without rclone. Cancel the picker to exit without a scan.
 
@@ -21,12 +26,12 @@ python -m dedup one-click --all-drives --drive 'gdrive:'
 
 Replace `gdrive:` with your configured profile. Running `python -m dedup one-click` with no arguments still scans the current directory. Use `--choose` to open the launcher dialog or `--no-open` to skip opening a browser. The picker requires Tk, included in the standard Windows Python installer. With fresh settings, one-click includes every eligible nonempty file. A saved minimum or explicit `--min-size` takes precedence.
 
-Each run creates a separate directory under `.dedup\reviews` with three files.
+Each run creates a separate directory under `.dedup\reviews`. A saved preview contains three files. **Report only** produces `report.html` and `matches.csv` without a plan.
 
 | File | How to use it |
 | --- | --- |
 | `report.html` | [Explore matches](docs/report.md), filter by location, inspect hardlinks and export a shortlist. |
-| `actions.csv` | Review the target, survivor and all affected names for every proposed quarantine action. |
+| `actions.csv` | Review the target, survivor and all affected names for every proposed action. |
 | `plan.json` | Keep this with the approval hash shown in the report. Only the separate `apply` command can carry out the plan. |
 
 These files contain private paths. Keep them on a trusted local volume. A shortlist changes only what you see and export in the browser.
@@ -61,7 +66,18 @@ Run the first command for a folder picker and an English settings menu. Choose a
 python -m dedup scan D:\Photos E:\Archive --min-size 512KiB --progress-scope total --limit 10
 ```
 
-Interactive terminals show the active drive by default. Indexing counts eligible names. Once Dedup knows the amount of work, it shows a percentage, throughput and an estimated time remaining for that phase. Use [terminal controls](docs/commands.md#terminal-controls) to change the refresh rate, log progress or hide details.
+## Keyboard controls
+
+Focus the terminal while progress is running. Press a key without Enter.
+
+| Key | Action |
+| --- | --- |
+| **P** or **Space** | Pause or resume at a safe checkpoint |
+| **Q** | Stop, including while paused. A file operation already in progress can finish first. |
+| **V** | Switch between the active drive and combined progress |
+| **H** or **?** | Show the shortcuts again |
+
+The progress bar adapts to the terminal width. ETA estimates the **current phase** using recent throughput and excludes paused time. An unknown total or a stall displays `--:--`. Completed changes remain in the journal after a stop. See [terminal controls](docs/commands.md#terminal-controls) for limits and logging options.
 
 ## First run without personal files
 
@@ -116,7 +132,7 @@ Dedup rebuilds the plan from a fresh scan, checks it against the reviewed action
 ## Build and verification
 
 ```powershell
-python -B -m unittest discover -v
+python -B -W error -m unittest discover -v
 python -B scripts/build.py
 python -B dist/dedup.pyz --help
 ```

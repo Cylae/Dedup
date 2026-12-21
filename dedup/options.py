@@ -3,10 +3,11 @@
 import argparse
 import re
 import sys
+import textwrap
 from collections.abc import Callable, Collection
 from typing import Any
 
-from . import drive, media
+from . import drive, media, terminal
 from . import filesystem as fs
 from .filetypes import LABELS, selection
 from .storage import POLICIES, combine
@@ -58,6 +59,11 @@ def jobs(value):
 
 def add_display(parser, *, details=False):
     group = parser.add_argument_group("Terminal display")
+    group.add_argument(
+        "--no-keys",
+        action="store_true",
+        help="Disable live shortcuts (P or Space pauses, Q stops, V changes view, H shows help)",
+    )
     group.add_argument(
         "--progress",
         choices=MODES,
@@ -115,14 +121,15 @@ def customize(args, saved, state, ask):
         "progress": MODES,
         "progress_scope": SCOPES,
     }
-    if args.command == "plan":
-        from .plan import STRATEGIES
-
-        options.append(("strategy", "Plan strategy", ", ".join(STRATEGIES), str))
-        options.append(("review", "Review each group", "yes or no", toggle))
-        choices["strategy"] = STRATEGIES
     if args.command == "one-click":
         options.append(("no_open", "Skip browser", "yes or no", toggle))
+    if args.command in ("plan", "one-click"):
+        from .plan import ONE_CLICK_OPTIONS, STRATEGIES
+
+        strategies = ONE_CLICK_OPTIONS if args.command == "one-click" else STRATEGIES
+        options.append(("strategy", "Plan strategy", ", ".join(strategies), str))
+        options.append(("review", "Review each group", "yes or no", toggle))
+        choices["strategy"] = strategies
     if args.drive is not None:
         options.append(("timeout", "Drive timeout", "1 to 86400 seconds", timeout))
     options.append(("file_type", "File types", ", ".join(LABELS), selection))
@@ -131,7 +138,7 @@ def customize(args, saved, state, ask):
         options.append(("drive_tps", "Drive requests/second", "1 to 20", limit))
         choices["drive_checkers"] = drive.CHECKERS
         choices["drive_tps"] = drive.TPS
-    out("\nDedup  |  Preview settings for this run")
+    out("\n" + terminal.heading("Preview settings for this run", sys.stderr))
     if not args.paths and args.drive is None:
         while True:
             path = ask("File or folder to scan (blank to cancel) > ").strip()
@@ -142,8 +149,14 @@ def customize(args, saved, state, ask):
                 break
             except (OSError, ValueError) as exc:
                 out(str(exc))
-    out("Scope  " + "  ".join([*args.paths, *([args.drive] if args.drive else [])]))
+    scope = "Scope  " + "  ".join([*args.paths, *([args.drive] if args.drive else [])])
+    out(
+        textwrap.fill(scope, terminal.width(), subsequent_indent="       ")
+        if sys.stderr.isatty()
+        else scope
+    )
     while True:
+        columns = terminal.width() if sys.stderr.isatty() else sys.maxsize
         for i, (key, label, _, _) in enumerate(options, 1):
             value = getattr(args, key)
             if key in ("protect", "exclude", "exclude_ext"):
@@ -154,7 +167,11 @@ def customize(args, saved, state, ask):
                 value = getattr(saved, key)
             elif isinstance(value, bool):
                 value = "yes" if value else "no"
-            out(f"  {i:2}  {label:<22} {value}")
+            prefix = f"  {i:2}  {label:<22} "
+            if columns < 48:
+                prefix = f"{i:2}  {label}  "
+            line = textwrap.fill(prefix + str(value), width=columns, subsequent_indent="    ")
+            out(line.replace(f"{i:2}", terminal.paint(f"{i:2}", "1;36", sys.stderr), 1))
         pick = ask("Enter to scan, number to edit, or q to cancel > ").strip().lower()
         if not pick:
             return True

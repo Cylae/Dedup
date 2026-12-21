@@ -227,6 +227,8 @@ class Scanner:
         while directories:
             if stop is not None and stop.is_set():
                 return
+            if self.progress:
+                self.progress.checkpoint()
             parent = directories.pop()
             if parent in seen:
                 continue
@@ -236,9 +238,11 @@ class Scanner:
             try:
                 # On Windows the directory listing already contains size and attributes.
                 with os.scandir(fs.checked(parent)) as items:
-                    for item in items:
+                    for index, item in enumerate(items):
                         if stop is not None and stop.is_set():
                             return
+                        if self.progress and index % 128 == 0:
+                            self.progress.checkpoint()
                         try:
                             info = item.stat(follow_symlinks=False)
                             if fs.unsafe(info):
@@ -275,7 +279,13 @@ class Scanner:
         batches: Queue = Queue(maxsize=2 * workers)
 
         def produce(paths):
-            walker = Scanner(self.state, self.policy, include_empty=self.empty, file_type=self.file_type)
+            walker = Scanner(
+                self.state,
+                self.policy,
+                include_empty=self.empty,
+                file_type=self.file_type,
+                progress=self.progress,
+            )
             for batch in batched(walker._walk(paths, stop), 512):
                 while not stop.is_set():
                     try:
@@ -308,6 +318,8 @@ class Scanner:
                     self.warnings.extend(warnings[: 100 - len(self.warnings)])
             except BaseException:
                 stop.set()
+                if self.progress:
+                    self.progress.abort_workers()
                 raise
 
     def _inventory(self, roots, stop):
@@ -333,6 +345,8 @@ class Scanner:
             metadata: dict[str, os.stat_result | Exception] = {}
             for _, siblings in groupby(sorted(name for _, name in batch), key=os.path.dirname):
                 for paths in batched(siblings, 128):
+                    if self.progress:
+                        self.progress.checkpoint()
                     with fs.scan_parents(paths) as pinned:
                         for name in paths:
                             try:
@@ -421,13 +435,15 @@ class Scanner:
         meter = self.progress.concurrent() if self.progress else None
         previous = getattr(client, "progress", None)
         client.progress = meter
-        if meter:
-            meter.start("Google Drive", unit="records")
         try:
+            if meter:
+                meter.start("Google Drive", unit="records")
             entries = []
             for entry in client.inventory(remote):
                 if stop.is_set():
                     return []
+                if meter:
+                    meter.checkpoint()
                 name = entry.path.partition(":")[2].rsplit("/", 1)[-1]
                 if not self._size(entry.size) or not self._accept(name):
                     continue
@@ -451,9 +467,11 @@ class Scanner:
         with ExitStack() as stack:
             pending = None
             evidence = []
+            if remote and hasattr(client, "reset_cancellation"):
+                stack.callback(client.reset_cancellation)
+            if remote and self.progress and hasattr(client, "cancel_inventory"):
+                stack.enter_context(self.progress.interruptible(client.cancel_inventory))
             if remote and roots and self.jobs != 1:
-                if hasattr(client, "reset_cancellation"):
-                    stack.callback(client.reset_cancellation)
                 pool = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="Drive"))
                 pending = pool.submit(self._remote, client, remote, stop)
             elif remote:
@@ -465,6 +483,8 @@ class Scanner:
                     evidence = pending.result()
             except BaseException:
                 stop.set()
+                if self.progress:
+                    self.progress.abort_workers()
                 if pending and not pending.done() and hasattr(client, "cancel_inventory"):
                     client.cancel_inventory()
                 raise
@@ -481,6 +501,7 @@ class Scanner:
 
         def advance(amount):
             nonlocal consumed
+            self.progress.checkpoint()
             consumed += amount
             self.progress.advance(key, amount)
 
@@ -518,6 +539,8 @@ class Scanner:
             results = []
             with fs.scan_parents([entry.path for entry in chunk]) as pinned:
                 for entry in chunk:
+                    if self.progress:
+                        self.progress.checkpoint()
                     started = time.monotonic()
                     log.log(
                         TRACE, "read start path=%r bytes=%d sample=%s", entry.path, entry.size, quick
@@ -566,7 +589,12 @@ class Scanner:
                     pools[limit] = stack.enter_context(ThreadPoolExecutor(max_workers=limit))
                 results = pools[limit].map(read_lane, lanes)
             # Restore catalog order for deterministic warnings and downstream grouping.
-            completed = {entry.path: value for entry, value in chain.from_iterable(results)}
+            try:
+                completed = {entry.path: value for entry, value in chain.from_iterable(results)}
+            except BaseException:
+                if self.progress:
+                    self.progress.abort_workers()
+                raise
             for entry in batch:
                 result = completed[entry.path]
                 if isinstance(result, Exception):
@@ -578,8 +606,14 @@ class Scanner:
         for batch in batched(self._candidates(db, remote_sizes), 256):
             sample = []
             for entry in batch:
-                if entry.size in remote_sizes or entry.size <= 2 * WINDOW:
+                if entry.size <= 2 * WINDOW:
                     yield entry
+                elif entry.size in remote_sizes:
+                    # The remote has no local sample. Include this candidate in the
+                    # byte-counted pass even when there is only one local copy.
+                    catalog.store(db, "samples", entry, "")
+                    if self.progress:
+                        self.progress.advance(disk(entry.path))
                 else:
                     sample.append(entry)
             if sample:
@@ -650,6 +684,8 @@ class Scanner:
         log.debug("grouping entries=%d stats=%s", len(evidence), dict(self.stats))
         self.stats["indexed"] = self.stats["local"] + self.stats["drive"]
         groups = group_by_digest(evidence, self.policy.keep)
+        if self.progress:
+            self.progress.checkpoint()
         self.stats["groups"] = len(groups)
         self.stats["potential"] = sum(g.potential for g in groups)
         if self.io_errors and len(self.warnings) >= 100:

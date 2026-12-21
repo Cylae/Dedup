@@ -70,6 +70,8 @@ def measure(root: Path, *, copy_to: Path | None = None, progress=None) -> Tree:
     digest = hashlib.sha256()
     files = size = 0
     for path in _walk(root):
+        if progress:
+            progress.checkpoint()
         relative = path.relative_to(root)
         current = copy_to / relative if copy_to else None
         if path.is_dir():
@@ -200,6 +202,8 @@ def drive_caches(root, state: Path, policy: Policy, *, execute=False, progress=N
             _check_quarantine(path, state, policy)
         count = size = 0
         for item in _walk(path):
+            if progress:
+                progress.checkpoint()
             if item.is_file():
                 count += 1
                 size += item.stat().st_size

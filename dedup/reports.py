@@ -3,10 +3,11 @@
 import csv
 import io
 import json
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import explorer
+from . import explorer, terminal
 from .model import Scan
 from .plan import compare
 from .progress import size
@@ -95,7 +96,10 @@ def _count(number, noun):
 def _visible(rows, limit, label):
     for i, row in enumerate(rows):
         if limit is not None and i >= limit:
-            print(f"  {len(rows) - i:,} {label} hidden in terminal output")
+            hidden = len(rows) - i
+            if hidden == 1:
+                label = "strategy" if label == "strategies" else label.removesuffix("s")
+            print(f"  {hidden:,} {label} hidden in terminal output")
             break
         yield row
 
@@ -103,15 +107,22 @@ def _visible(rows, limit, label):
 def show(data: dict, *, limit=None):
     if "stats" in data:
         stats = data["stats"]
-        print(f"\nDedup  |  {data['command'].replace('-', ' ').title()}  |  Preview")
+        title = data["command"].replace("-", " ").title()
+        print("\n" + terminal.heading(f"{title}  |  Preview", sys.stdout))
         if "file_type" in data:
             print(f"File types  {data['file_type']}")
-        print(
-            f"{_count(stats['indexed'], 'file')} indexed   {_count(stats['groups'], 'duplicate group')}   "
-            f"{stats['potential']:,} potential bytes   {stats['skipped']:,} skipped"
+        terminal.fields(
+            f"{_count(stats['indexed'], 'file')} indexed",
+            _count(stats["groups"], "duplicate group"),
+            f"{stats['potential']:,} potential bytes",
+            f"{stats['skipped']:,} skipped",
         )
-        print(
-            f"Local {stats['local']:,}   Drive {stats['drive']:,}   Sampled {stats['samples']:,}   Hashed {stats['hashed']:,}   Cache hits {stats['hits']:,}"
+        terminal.fields(
+            f"Local {stats['local']:,}",
+            f"Drive {stats['drive']:,}",
+            f"Sampled {stats['samples']:,}",
+            f"Hashed {stats['hashed']:,}",
+            f"Cache hits {stats['hits']:,}",
         )
         if stats["potential"] >= 1024:
             print(f"Potential savings  {size(stats['potential'])}")
@@ -127,8 +138,21 @@ def show(data: dict, *, limit=None):
                     flags += f"  [{entry['links']} links]"
                 print(f"  {mark}  {entry['path']}{flags}")
     if data.get("command") == "compare" and limit != 0:
-        print(f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Logical bytes':>16}")
+        narrow = sys.stdout.isatty() and terminal.width() < 68
+        if not narrow:
+            print(
+                f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Logical bytes':>16}"
+            )
         for row in _visible(data["comparison"], limit, "strategies"):
+            if narrow:
+                print("\n" + terminal.paint(row["strategy"], "1;36", sys.stdout))
+                terminal.fields(
+                    f"Link {row['hardlink']:,}",
+                    f"Quarantine {row['quarantine']:,}",
+                    f"Trash {row['trash']:,}",
+                    f"Logical {size(row['bytes'])}",
+                )
+                continue
             print(
                 f"{row['strategy']:<20} {row['hardlink']:>6} {row['quarantine']:>12} "
                 f"{row['trash']:>7} {row['bytes']:>16,}"

@@ -1,8 +1,10 @@
 # Windows validation report
 
-This audit covers the Python 4.0 implementation on Windows with NTFS and Python 3.12.10. All 207 local tests passed with Python warnings treated as errors. All local test data lived under the project directory.
+The December 21, 2026 verification covered Dedup 4.0 on Windows with NTFS. All 225 tests passed locally on each of Python 3.12.10, 3.13.17 and 3.14.11 with warnings treated as errors. The test data lived under the project directory. Ruff checked formatting and lint rules, and mypy checked all 25 runtime modules.
 
-The rebuilt portable archive matched all 24 Python modules and the HTML template after line ending normalization. An isolated archive run selected video and text files, excluded an image with identical content, wrote a debug log and generated a report. Rebuilding its plan in preview mode returned the original approval.
+The portable build tests compare two archive builds byte for byte and check the member list. An isolated run of the guided workflow used temporary files, hidden Tk dialogs and a simulated browser handoff. The preview identified the correct target, quarantine completed after approval and journal recovery restored the copy. A second set of tests rejects changed plans, edited files and incorrect approvals.
+
+The local 10,000-file NTFS benchmark found all ten expected pairs, hashed 20 files, skipped none and reported 41,060 potential bytes. The scanner took 0.077 seconds and peaked at 27.2 MiB in that run. Those figures exclude fixture creation, cleanup and HTML generation. Larger measurements below are from earlier revisions.
 
 ## Concurrent inventory and comparison
 
@@ -19,6 +21,12 @@ The files were distributed by index modulo 16 across nested directories. Each bo
 Thread barriers in `tests/test_parallel.py` verify that two simulated volumes and a Drive listing overlap and that two readers run together. These tests use local fixtures. The table gives no estimate of live Google Drive performance or throughput on separate physical devices.
 
 ## Terminal validation
+
+An isolated Windows console accepted P, Space, V, H and Q through the native input buffer. Automated tests exercised 20–120 column widths, input loss, redirected streams, a stalled rclone pipe, pausing across a listing deadline and stopping while hashing a large file with a Drive size match. A live local batch received Q immediately after its first journal intent. That action committed, the second target stayed in place and the journal restored the first target.
+
+Controlled clocks verified a six-second remaining estimate across an 80-second pause, a change in throughput over a 12-second window, a late-starting volume and an eight-second stall. These tests check the calculation under known conditions. Future throughput on a real disk or network remains uncertain.
+
+### Earlier inventory checks
 
 The same 101,000-file NTFS inventory returned identical scan objects with progress disabled, grouped by drive and combined. Each run found 101 groups, hashed 202 files and skipped none. These were single runs with a warm filesystem cache. Separate tests simulate two volumes and a narrow terminal, verify phase ETAs with a controlled clock and compare JSON output with and without progress. Tests also cover menu cancellation, cache hits, hardlink peers, interrupted work and recovery IDs. A storage audit now checks all requested report names before starting probes or writing the first file.
 

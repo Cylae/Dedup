@@ -76,7 +76,7 @@ def sample_totals(db):
     totals: Counter[str] = Counter()
     for size, drive in db.execute("""
         SELECT size, volume FROM samples AS s
-        WHERE EXISTS (SELECT 1 FROM samples AS t
+        WHERE s.token='' OR EXISTS (SELECT 1 FROM samples AS t
           WHERE t.size=s.size AND t.token=s.token AND t.rowid<>s.rowid)
     """):
         totals[drive] += size
@@ -85,8 +85,10 @@ def sample_totals(db):
 
 def repeated(db, table):
     # Stream only matching keys. The covering index avoids a full in-memory sort.
+    # An empty sample token marks an unsampled local file with a Drive size match.
+    force = " OR token=''" if table == "samples" else ""
     query = f"""SELECT items.body FROM
-        (SELECT size,token FROM {table} GROUP BY size,token HAVING count(*)>1) AS matches
+        (SELECT size,token FROM {table} GROUP BY size,token HAVING count(*)>1{force}) AS matches
         CROSS JOIN {table} AS items
         WHERE items.size=matches.size AND items.token=matches.token"""
     for (body,) in db.execute(query):

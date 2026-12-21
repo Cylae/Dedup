@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -216,13 +217,21 @@ class Drive:
             errors="strict",
         ) as process:
             expired = threading.Event()
+            finished = threading.Event()
+            clock = self.progress.active_time if recursive and self.progress else time.monotonic
+            deadline = clock() + timeout
 
             def expire():
+                # The pipe can block while paused. Recheck active time before
+                # declaring a timeout, without suspending live mutation deadlines.
+                while (remaining := deadline - clock()) > 0:
+                    if finished.wait(remaining):
+                        return
                 if process.poll() is None:
                     expired.set()
                     process.kill()
 
-            timer = threading.Timer(timeout, expire)
+            timer = threading.Thread(target=expire, name="Drive deadline")
             timer.start()
             try:
                 if args[0] in ("lsjson", "listremotes"):
@@ -238,7 +247,7 @@ class Drive:
                     raise OSError(f"rclone {args[0]} exited with status {status}.")
             finally:
                 self._listing = None
-                timer.cancel()
+                finished.set()
                 if process.poll() is None:
                     process.kill()
                 timer.join()
@@ -308,6 +317,7 @@ class Drive:
         ):
             total += 1
             if self.progress:
+                self.progress.checkpoint()
                 self.progress.advance()
             # Even a row without a checksum can make a name or ID ambiguous.
             relative = row.get("Path")

@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.12', '3.13']
+        python: ['3.12', '3.13', '3.14']
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Run unit and integration tests
-        run: python -B -m unittest discover -v
+        run: python -B -W error -m unittest discover -v
       - name: Check the documented example
         run: python -B examples/preview.py
       - name: Build the portable archive

@@ -63,6 +63,7 @@ th:first-child,td:first-child {text-align:left; padding-left:0}
 th {font-weight:600; color:var(--muted)}
 .table p {margin-top:.75rem}
 #plan {margin-bottom:1rem; background:#edf9f5}
+#plan-approval {user-select:all}
 .plan-content {padding:0 1.35rem 1rem; overflow-wrap:anywhere; font-size:.9rem}
 .plan-content p+p {margin-top:.65rem}
 #warnings {background:var(--cream); color:var(--amber); margin:1rem 0}
@@ -182,9 +183,9 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     <summary id="plan-title"></summary>
     <div class="plan-content">
       <p>Review every target and survivor in the saved plan. Filters and bookmarks only change this view.</p>
-      <p id="plan-files" hidden>The same folder contains <strong>actions.csv</strong> with the proposed moves.</p>
+      <p id="plan-files" hidden>The same folder contains <strong>actions.csv</strong> with each proposed action and the copy it keeps.</p>
       <p><strong>Plan file</strong><br><code id="plan-file"></code></p>
-      <p><strong>Approval printed at creation</strong><br><code id="plan-approval"></code></p>
+      <p><strong>Approval hash for the full saved plan</strong><br><code id="plan-approval"></code></p>
     </div>
   </details>
   <details class="panel" id="warnings" hidden>
@@ -226,6 +227,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     <select id="show" aria-label="Show groups with">
       <option value="">All groups</option><option value="protected">Protected copies</option><option value="peers">Hardlink peers</option>
       <option value="incomplete">Incomplete coverage</option><option value="md5">MD5 fallback</option>
+      <option id="planned-filter" value="planned" hidden>In saved plan</option>
     </select>
     <select id="sort" aria-label="Sort groups">
       <option value="potential">Most potential</option><option value="copies">Most copies</option>
@@ -305,13 +307,18 @@ function describeScan() {
     byId("plan").hidden = false;
     byId("plan-title").textContent = "Saved " + scan.plan.strategy + " preview · "
       + count(scan.plan.actionCount) + (scan.plan.actionCount === 1 ? " action" : " actions")
-      + " · No originals changed";
+      + " · At scan time";
     byId("plan-files").hidden = scan.command !== "one-click";
+    byId("planned-filter").hidden = scan.command !== "one-click";
     byId("plan-file").textContent = visible(scan.file);
     byId("plan-approval").textContent = scan.approval;
-    const sources = [...scan.plan.roots];
-    if (scan.plan.drive) sources.push("Google Drive (" + scan.plan.drive + ")");
-    byId("sources").textContent = "Scan scope · " + sources.map(visible).join(" · ");
+  }
+  const scope = scan.scope || scan.plan;
+  if (scope) {
+    const sources = [...scope.roots];
+    if (scope.drive) sources.push("Google Drive (" + scope.drive + ")");
+    byId("sources").textContent = (scan.scope ? "Report only · No plan saved · " : "Scan scope · ")
+      + sources.map(visible).join(" · ");
     byId("sources").hidden = false;
   }
   byId("scope").textContent = count(stats.indexed) + " indexed · " + count(stats.skipped) + " skipped";
@@ -368,6 +375,7 @@ function hit(entry) {
 }
 
 const filters = {
+  planned: g => g.entries[0].decision === "keep",
   protected: g => g.entries.some(e => e.protected),
   peers: g => g.entries.some(e => e.links > 1),
   incomplete: g => g.entries.some(e => !e.covered),
@@ -417,7 +425,11 @@ function filter() {
 
 function entryCard(entry, first) {
   const card = node("div",null,"item"), head = node("div",null,"row"), badges = node("div",null,"badges");
-  if (first) badges.append(node("span","Suggested survivor","tag keep"));
+  if (entry.decision) {
+    const labels = {keep:"Keep", hardlink:"Replace with hardlink", quarantine:"Quarantine",
+      trash:"Move to Drive Trash", unchanged:"No action"};
+    badges.append(node("span",labels[entry.decision],entry.decision === "keep" ? "tag keep" : "tag"));
+  } else if (first) badges.append(node("span","Suggested survivor","tag keep"));
   badges.append(node("span",places[entry.source],"tag " + entry.source));
   if (entry.protected) badges.append(node("span","Protected","tag warn"));
   if (!entry.covered) badges.append(node("span","Incomplete coverage","tag warn"));
@@ -544,12 +556,13 @@ function csvCell(value) {
 }
 
 function* csv(groups) {
-  yield "Group,Source,Path,Bytes,ModifiedUTC,Survivor,Protected,Links,Covered,PeerPathsJSON,Identity,SHA256,MD5,Evidence\r\n";
+  yield "Group,Source,Path,Bytes,ModifiedUTC,Survivor,Protected,Links,Covered,PeerPathsJSON,Identity,SHA256,MD5,Evidence,PlanRole\r\n";
   for (const group of groups) {
     for (const [i,e] of group.entries.entries()) {
       const utc = new Date(Math.trunc(e.mtime_ns / 1e6)).toISOString();
-      yield [group.id,e.source,e.path,e.size,utc,i===0,e.protected,e.links,e.covered,JSON.stringify(e.peers),
-        e.identity,e.sha256,e.md5,group.evidence].map(csvCell).join(",") + "\r\n";
+      yield [group.id,e.source,e.path,e.size,utc,e.decision ? e.decision==="keep" : i===0,
+        e.protected,e.links,e.covered,JSON.stringify(e.peers),e.identity,e.sha256,e.md5,group.evidence,
+        e.decision || ""].map(csvCell).join(",") + "\r\n";
     }
   }
 }

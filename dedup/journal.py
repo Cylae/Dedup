@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from . import filesystem as fs
 from .diagnostics import log
+from .progress import Stopped
 from .storage import VAULT, encode, mkdir, parse, single
 
 LOCAL = {"quarantine", "hardlink", "migrate", "drivefs"}
@@ -40,6 +41,10 @@ class Journal:
 
     def __exit__(self, kind, error, tb):
         self.stream.close()
+        if isinstance(error, Stopped):
+            raise Stopped(
+                f"Stopped at a safe checkpoint. Inspect the journal at {self.path}."
+            ) from error
         if kind and issubclass(kind, (OSError, ValueError, RuntimeError, KeyboardInterrupt)):
             raise RuntimeError(
                 f"Batch stopped. Inspect {self.path}. {error or 'Interrupted.'}"

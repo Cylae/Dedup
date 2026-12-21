@@ -194,6 +194,11 @@ class Terminal(Sandbox):
             "plain",
             "13",
             "yes",
+            "14",
+            "hardlink",
+            "15",
+            "yes",
+            "",
             "",
         ]
         with patch("builtins.input", side_effect=answers), patch("webbrowser.open") as browser:
@@ -205,6 +210,9 @@ class Terminal(Sandbox):
         data = json.loads(out)
         self.assertEqual(data["stats"]["indexed"], 2)
         self.assertEqual(data["plan"]["policy"]["keep"], "oldest")
+        self.assertEqual(data["plan"]["strategy"], "hardlink")
+        self.assertEqual(data["plan"]["choices"], {})
+        self.assertEqual(data["plan"]["actions"], [])
         self.assertFalse((self.state / "settings.json").exists())
 
     def test_selected_families_visible_in_plan_and_apply_previews(self):

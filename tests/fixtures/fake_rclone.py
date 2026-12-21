@@ -15,6 +15,8 @@ def main(command, *args):
         print('[{"name":"archive","type":"drive","source":"file"}]')
         return
     if command == "lsjson":
+        if mode == "delayed":
+            time.sleep(1.25)
         if mode == "timeout":
             print("[", flush=True)
             time.sleep(20)

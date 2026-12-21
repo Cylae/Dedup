@@ -105,7 +105,19 @@ class ExplorerTests(unittest.TestCase):
             command="one-click",
             file="plan.json",
             approval="abc",
-            plan=dict(strategy="quarantine", actions=[], roots=["C:\\", "D:\\"], drive="archive:"),
+            plan=dict(
+                strategy="quarantine",
+                actions=[
+                    dict(
+                        group="group-8",
+                        action="quarantine",
+                        target=dict(path="a"),
+                        survivor=dict(path="b"),
+                    )
+                ],
+                roots=["C:\\", "D:\\"],
+                drive="archive:",
+            ),
         )
         with patch("dedup.explorer.PART_SIZE", 1):
             page = render(data)
@@ -143,7 +155,7 @@ class ExplorerTests(unittest.TestCase):
         ready.then(() => {
         assert.equal(elements.review.hidden,false);
         assert.equal(elements.loading.hidden,true);
-        assert.match(elements["plan-title"].textContent,/0 actions/);
+        assert.match(elements["plan-title"].textContent,/1 action /);
         const rows = elements.groups;
         assert.equal(elements.sources.hidden,false);
         assert.equal(elements.sources.textContent,"Scan scope · C:\\ · D:\\ · Google Drive (archive:)");
@@ -152,6 +164,16 @@ class ExplorerTests(unittest.TestCase):
         assert.equal(rows.children.length,25);
         assert.equal(elements.files.textContent,"56");
         assert.equal([...csv(matches)].length,57);
+        assert.equal(elements["planned-filter"].hidden,false);
+        show.value = "planned";
+        show.onchange();
+        assert.equal(matches.length,1);
+        assert.equal(matches[0].id,"group-8");
+        assert.deepEqual(matches[0].entries.map(e=>[e.path,e.decision]),[["b","keep"],["a","quarantine"]]);
+        const cards = expand(matches[0]).children;
+        assert.equal(cards[1].children[0].children[0].children[0].textContent,"Quarantine");
+        assert.match([...csv(matches)][1],/"keep"\r\n$/);
+        elements.reset.onclick();
         assert.equal(typeBit("archive:folder/CLIP.MKV"),typeBits.get("video"));
         assert.equal(typeBit("archive:.hidden"),typeBits.get("none"));
         assert.equal(typeBit("C:\\parent.mp4\\foo.unknown"),typeBits.get("other"));

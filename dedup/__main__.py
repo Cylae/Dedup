@@ -132,7 +132,7 @@ def parser():
 
     quick = command(
         "one-click",
-        "Scan, compare, save a quarantine preview and open the offline report",
+        "Compare cleanup strategies, optionally save a preview and open the offline report",
         aliases=("One-click", "One-Click"),
     )
     scope = quick.add_mutually_exclusive_group()
@@ -150,7 +150,6 @@ def parser():
     quick.add_argument(
         "--no-open", action="store_true", help="Save the report without opening a browser"
     )
-    quick.set_defaults(strategy="quarantine", review=False)
     scan = command("scan", "Find duplicate groups without changing the originals")
     compare = command("compare", "Compare five cleanup strategies in one scan")
     preview = command("plan", "Review actions and optionally save an approvable plan")
@@ -186,16 +185,19 @@ def parser():
         p.add_argument(
             "--allow-peers", action="store_true", help="Include all in-scope names in quarantine"
         )
-    preview.add_argument(
-        "--strategy",
-        choices=plan.STRATEGIES,
-        default="quarantine",
-        help="Cleanup method to preview (default quarantine)",
-    )
+    for p in (quick, preview):
+        p.add_argument(
+            "--strategy",
+            choices=plan.ONE_CLICK_OPTIONS if p is quick else plan.STRATEGIES,
+            default=None if p is quick else "quarantine",
+            help="Preview method (default ask with --choose, otherwise quarantine)"
+            if p is quick
+            else "Cleanup method to preview (default quarantine)",
+        )
+        p.add_argument(
+            "--review", action="store_true", help="Choose copies for each group in the terminal"
+        )
     preview.add_argument("--save", metavar="PLAN.json", help="Save exact decisions for apply")
-    preview.add_argument(
-        "--review", action="store_true", help="Interactively choose copies for each group"
-    )
 
     apply = command("apply", "Rebuild and verify a saved plan. Preview unless the approval is supplied")
     apply.add_argument("file", help="File previously written by plan --save")
@@ -241,6 +243,8 @@ def _changes(args):
 
 def _one_click_scope(args, state, saved) -> list[str] | None:
     """Resolve the scope once, before customization. None means the user cancelled."""
+    if args.strategy is None:
+        args.strategy = "ask" if args.choose else "quarantine"
     if (args.pick or args.choose) and (args.paths or args.drive is not None):
         raise ValueError("Use either the picker or explicit scan paths.")
     if args.all_drives and args.paths:
@@ -254,10 +258,10 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
             def profiles():
                 return drive.Drive(min(args.timeout, 5), exclude=policy.exclude).profiles()
 
-            choice = picker.choose_scope(roots, profiles, args.file_type)
+            choice = picker.choose_scope(roots, profiles, args.file_type, policy.keep)
             if choice is None:
                 return None
-            mode, args.drive, args.file_type = choice
+            mode, args.drive, args.file_type, args.keep = choice
             if mode == "mixed" and not args.drive:
                 raise ValueError("Select a Google Drive profile for a combined scan.")
             args.pick = mode == "folder"
@@ -286,6 +290,8 @@ def _scan(args, state, saved):
         args.min_size = 0
     if args.customize and not options.customize(args, saved, state, _ask):
         return {"cancelled": True}
+    if quick and args.strategy == "report-only" and args.review:
+        raise ValueError("Group review requires a plan. Remove --review or choose another strategy.")
     policy = combine(saved, _changes(args))
     if quick and args.all_drives and args.customize:
         args.paths = [root for root in args.paths if not policy.blocked(Path(root), state)]
@@ -352,39 +358,48 @@ def _scan(args, state, saved):
         data = reports.summary(
             scan, args.command, allow_peers=args.allow_peers, comparison=compare, progress=meter
         )
+        if meter:
+            meter.checkpoint()
         if args.file_type != "all":
             data["file_type"] = args.file_type
-    if args.command == "plan" or quick:
+    strategy = getattr(args, "strategy", None)
+    review = getattr(args, "review", False)
+    if strategy == "ask":
+        strategy, review = picker.choose_strategy(scan, data["comparison"], policy.keep, review)
+    if strategy == "report-only":
+        outputs[1] = outputs[1].with_name("matches.csv")
+        data["scope"] = {"roots": roots, "drive": remote}
+        log.info("report only, no plan requested")
+    elif strategy is not None:
         choices = None
-        if args.review:
+        if review:
             choices = plan.review(
                 scan.groups,
-                args.strategy,
+                strategy,
                 args.allow_peers,
                 ask=_ask,
                 show=lambda line: print(line, file=sys.stderr),
             )
         with progress.display(args) as meter:
-            if meter:
-                meter.start("Planning", {"": 2 if save else 1}, "steps")
-            log.info("building plan strategy=%s groups=%d", args.strategy, len(scan.groups))
+            log.info("building plan strategy=%s groups=%d", strategy, len(scan.groups))
             doc, _ = plan.document(
                 state,
                 roots,
                 remote,
                 policy,
                 args.include_empty,
-                args.strategy,
+                strategy,
                 args.allow_peers,
                 choices,
                 scan,
                 file_type=args.file_type,
+                progress=meter,
             )
             data["plan"] = doc
             log.info("plan actions=%d", len(doc["actions"]))
-            if meter:
-                meter.advance()
             if save:
+                if meter:
+                    meter.start("Saving plan", {"": 1}, "plans")
                 log.info("saving plan path=%r", str(save))
                 if quick and len(doc["actions"]) >= 10000:
                     # Reuse the canonical bytes for large automatic plans.
@@ -542,7 +557,33 @@ def main(argv=None):
             if args.command == "one-click" and not args.no_open and data.get("reports"):
                 sys.stdout.flush()
                 _open_report(Path(data["reports"][0]))
+        if (
+            args.command == "one-click"
+            and (args.choose or args.strategy == "ask")
+            and not args.json
+            and not args.no_open
+            and data.get("plan", {}).get("actions")
+        ):
+            approval = picker.confirm_plan(data)
+            if approval is None:
+                return 0
+            if approval != data["approval"]:
+                raise ValueError("Approval does not match the original preview.")
+            # Start a separate apply session with the same storage and worker settings.
+            # Dispatch rereads the file, checks the approval and rebuilds under the writer lock.
+            apply_args = argparse.Namespace(**vars(args))
+            apply_args.command = "apply"
+            apply_args.file = data["file"]
+            apply_args.execute = approval
+            del data
+            with ExitStack() as stack:
+                result = dispatch(apply_args, stack)
+            reports.status(result)
+            picker.show_result(result)
         return 0
+    except progress.Stopped as exc:
+        print(str(exc), file=sys.stderr)
+        return 130
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
