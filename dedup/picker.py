@@ -71,8 +71,8 @@ def choose_folder():
 
 
 def choose_scope(
-    roots: list[str], profiles: Callable[[], list[str]], file_type="all", keep="local"
-) -> tuple[str, str | None, str, str] | None:
+    roots: list[str], profiles: Callable[[], list[str]], file_type="all", keep="local", sha256_only=False
+) -> tuple[str, str | None, str, str, bool] | None:
     """Look up rclone profiles only when the user selects a Drive scan."""
     with _window() as window:
         from tkinter import BooleanVar, Menu, StringVar, ttk
@@ -83,6 +83,7 @@ def choose_scope(
         panel.pack()
         ttk.Label(panel, text="What would you like to scan?", font="TkHeadingFont").pack(anchor="w")
         mode = StringVar(window, "folder")
+        strong = BooleanVar(window, sha256_only)
         result = None
 
         def update(*_):
@@ -109,6 +110,7 @@ def choose_scope(
                     status.configure(text=str(exc))
             elif not mixed:
                 status.configure(text="")
+            strict.configure(state="normal" if mixed else "disabled")
             profile.configure(state="readonly" if mixed and profile["values"] else "disabled")
             start.configure(state="disabled" if mixed and profile.current() < 0 else "normal")
 
@@ -119,6 +121,7 @@ def choose_scope(
                 profile.get() if mode.get() in ("mixed", "drive", "folder-drive") else None,
                 ",".join(selected()) or "all",
                 tuple(KEEP)[preference.current()],
+                strong.get(),
             )
             window.quit()
 
@@ -137,6 +140,8 @@ def choose_scope(
         profile.set("Google Drive profile")
         profile.pack(fill="x", padx=(22, 0), pady=(6, 0))
         profile.bind("<<ComboboxSelected>>", update)
+        strict = ttk.Checkbutton(panel, text="Only match Drive files with SHA-256", variable=strong, state="disabled")
+        strict.pack(anchor="w", padx=(22,0))
         status = ttk.Label(panel, foreground="#983500", wraplength=350)
         status.pack(anchor="w")
         disks = "Local drives     " + "   ".join(roots) if roots else "No eligible local drives."

@@ -5,9 +5,9 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import filesystem as fs
-from .journal import DIRECTORY, LOCAL, Journal, read, staged
+from .journal import DIRECTORY, Journal, read, recovery_candidate, staged
 from .storage import VAULT, Policy, mkdir, reserved
-from .trees import _stage, guard_tree, measure
+from .trees import _stage, guard_tree, guard_tree_policy, measure
 
 
 @contextmanager
@@ -50,13 +50,15 @@ def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
         if (
             policy.blocked_by_exclusion(destination, state)
             or policy.blocked_by_exclusion(backup, state)
+            or policy.protected(str(backup))
             or (reserved(destination) and row["action"] != "drivefs")
         ):
-            raise ValueError("Reserved or excluded recovery path.")
+            raise ValueError("Reserved, protected or excluded recovery path.")
         if alternate is not None and (row["action"] in DIRECTORY or policy.protected(str(destination))):
             raise ValueError("An alternate path must be an unprotected file location.")
         if row["action"] in DIRECTORY:
             guard_tree(destination, state, policy, cache=row["action"] == "drivefs")
+            guard_tree_policy(backup, state, policy)
         elif destination.suffix.lower() in policy.exclude_ext:
             raise ValueError("Excluded recovery extension.")
         if not backup.exists():
@@ -100,11 +102,7 @@ def restore(
     path = fs.checked(path)
     if path.parent != state / "sessions" or path.suffix != ".jsonl":
         raise ValueError("Choose a journal in the active state's sessions directory.")
-    rows = [
-        r
-        for r in reversed(read(path))
-        if r["action"] in LOCAL and (r["action"] not in ("hardlink", "delete") or r["phase"] == "intent")
-    ]
+    rows = [r for r in reversed(read(path)) if recovery_candidate(r)]
     if ids is not None:
         if not ids or len(set(ids)) != len(ids) or not set(ids) <= {r["id"] for r in rows}:
             raise ValueError("Select unique operation IDs present in the recovery preview.")

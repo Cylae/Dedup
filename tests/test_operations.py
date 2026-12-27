@@ -234,6 +234,28 @@ class Recovery(Sandbox):
             self.cli("restore", self.log, "--execute", "RESTORE", error=True)
             self.assertTrue(self.backup.exists())
 
+    def test_summary_checks_the_entire_journal_with_a_torn_final_outcome(self):
+        intent, done = map(json.loads, self.log.read_bytes().splitlines())
+        actions = ("quarantine", "migrate", "drivefs", "trash", "delete", "hardlink", "restore")
+        with self.log.open("wb") as stream:
+            for n in range(1, 3502):
+                op = f"{n:032x}"
+                row = dict(intent, id=op, action=actions[n % len(actions)] if n <= 3500 else "delete")
+                del row["proof"]
+                proof = journal._proof(row)
+                stream.write(encode(dict(row, proof=proof)) + b"\n")
+                stream.write(encode(dict(done, id=op, proof=proof)) + (b"\n" if n <= 3500 else b""))
+        with patch.object(journal, "read", side_effect=AssertionError("Must stream the summary")):
+            result = journal.session_summary(self.log)
+        self.assertEqual(result["completed"], 3500)
+        self.assertEqual(result["uncertain"], 1)
+        self.assertEqual(result["recovery_candidates"], 1501)
+        self.assertEqual(result["actions"], {a: 500 + (a == "delete") for a in actions})
+        with self.log.open("ab") as stream:
+            stream.write(b"\n" + encode(intent) + b"\n" + encode(done) + b"\n" + encode(intent) + b"\n")
+        with self.assertRaises(ValueError):
+            journal.session_summary(self.log)
+
     def test_hardlinked_journals_are_rejected(self):
         alias = self.root / "unrelated"
         alias.hardlink_to(self.log)
@@ -293,6 +315,13 @@ class Recovery(Sandbox):
         self.cli("restore", self.log, "--id", self.row["id"], "--execute", "RESTORE", error=True)
         self.assertFalse(self.b.exists())
 
+    def test_restore_does_not_move_explicitly_protected_quarantine(self):
+        self.cli("configure", "--protect", self.backup, "--execute", "SAVE")
+        (row,) = self.cli("restore", self.log, "--execute", "RESTORE")["items"]
+        self.assertEqual(row["status"], "rejected")
+        self.assertTrue(self.backup.exists())
+        self.assertFalse(self.b.exists())
+
     def test_only_empty_vault_permits_migration(self):
         self.cli("migrate", self.files, self.root / "new", error=True)
         self.cli("restore", self.log, "--execute", "RESTORE")
@@ -325,6 +354,15 @@ class Directories(Sandbox):
         self.assertEqual(preview["items"][0]["status"], "rejected")
         self.cli("restore", result["journal"], "--execute", "RESTORE")
         self.assertFalse(self.files.exists())
+
+    def test_directory_restore_checks_exclusions_inside_the_staged_tree(self):
+        result = self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE")
+        (item,) = self.cli("restore", result["journal"])["items"]
+        staged = Path(item["staged"]) / "nested" / "child"
+        self.cli("configure", "--exclude", staged, "--execute", "SAVE")
+        (row,) = self.cli("restore", result["journal"], "--execute", "RESTORE")["items"]
+        self.assertEqual(row["status"], "rejected")
+        self.assertEqual(staged.read_bytes(), b"duplicate")
 
     def test_migration_does_not_move_excluded_extensions(self):
         hidden = self.write("nested/private.tmp", b"private")

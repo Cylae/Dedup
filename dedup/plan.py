@@ -106,7 +106,12 @@ def actions(
         if strategy == "hardlink" and choices is None:
             volumes = defaultdict(list)
             for entry in members:
-                if entry.source == "local":
+                if (
+                    entry.source == "local"
+                    and entry.covered
+                    and not entry.protected
+                    and entry.links < 1023
+                ):
                     # stat_identity already captured device:inode. A path can
                     # disappear between strategies. linkable checks live pairs.
                     device = entry.identity.partition(":")[0]
@@ -280,6 +285,7 @@ def document(
     scan: Scan,
     *,
     file_type="all",
+    sha256_only=False,
     progress=None,
 ):
     rows = actions(scan.groups, strategy, choices=choices, allow_peers=allow_peers, progress=progress)
@@ -296,6 +302,8 @@ def document(
         "choices": choices,
         "actions": [asdict(r) for r in decisions],
     }
+    if sha256_only:
+        data["sha256_only"] = True
     if file_type != "all":
         data["file_type"] = filetypes.selection(file_type)
     return data, rows
@@ -361,7 +369,8 @@ def rebuild(
     }
     if (
         not isinstance(data, dict)
-        or set(data) not in (keys, keys | {"file_type"})
+        or set(data) - {"file_type", "sha256_only"} != keys
+        or ("sha256_only" in data and data["sha256_only"] is not True)
         or data["format"] != "dedup-plan-1"
         or data["state"] != str(state)
         or not isinstance(data["roots"], list)
@@ -388,6 +397,7 @@ def rebuild(
         policy,
         include_empty=data["include_empty"],
         file_type=file_type,
+        sha256_only=data.get("sha256_only", False),
         jobs=jobs,
         progress=progress,
     ).run(data["roots"], client=client, remote=remote)
@@ -402,6 +412,7 @@ def rebuild(
         data["choices"],
         scan,
         file_type=file_type,
+        sha256_only=data.get("sha256_only", False),
         progress=progress,
     )
     if encode(fresh) != encode(data):

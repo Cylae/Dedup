@@ -20,6 +20,7 @@ from . import (
     drive,
     execute,
     filetypes,
+    journal,
     options,
     picker,
     plan,
@@ -168,6 +169,7 @@ def parser():
         )
         p.add_argument("paths", nargs="*", help="Local files or directories")
         p.add_argument("--drive", metavar="REMOTE", help="Configured Drive folder, e.g. gdrive:Photos")
+        p.add_argument("--sha256-only", action="store_true", help="Exclude Drive records without SHA-256 from all matches")
         _options(p, quick=p is quick)
         _workers(p)
         options.add_display(p, details=True)
@@ -210,9 +212,11 @@ def parser():
         metavar="JSON",
         help="Limit apply to whole groups exported from this plan's HTML report",
     )
+    apply.add_argument("--sha256-only", action="store_true", help="Refuse the selected batch if any pair relies on MD5 alone")
     _workers(apply)
     options.add_display(apply, details=True)
-    command("sessions", "List local recovery journals")
+    sessions = command("sessions", "List local recovery journals")
+    sessions.add_argument("--details", action="store_true", help="Validate journals and count completed, uncertain and recovery candidate operations")
     recover = command("restore", "Verify staged files and preview or execute recovery", "RESTORE")
     recover.add_argument("journal")
     recover.add_argument("--id", action="append", help="Select one operation ID (repeatable)")
@@ -266,10 +270,10 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
             def profiles():
                 return drive.Drive(min(args.timeout, 5), exclude=policy.local_exclusions).profiles()
 
-            choice = picker.choose_scope(roots, profiles, args.file_type, policy.keep)
+            choice = picker.choose_scope(roots, profiles, args.file_type, policy.keep, args.sha256_only)
             if choice is None:
                 return None
-            mode, args.drive, args.file_type, args.keep = choice
+            mode, args.drive, args.file_type, args.keep, args.sha256_only = choice
             if mode in ("mixed", "drive", "folder-drive") and not args.drive:
                 raise ValueError("Select a Google Drive profile for a combined scan.")
             args.pick = mode in ("folder", "folder-drive")
@@ -358,6 +362,7 @@ def _scan(args, state, saved):
             include_empty=args.include_empty,
             file_type=args.file_type,
             cache=args.cache,
+            sha256_only=args.sha256_only,
             progress=meter,
         ).run(roots, remote=remote, client=client)
         if skipped_drives:
@@ -373,6 +378,8 @@ def _scan(args, state, saved):
         )
         if meter:
             meter.checkpoint()
+        if args.sha256_only:
+            data["sha256_only"] = True
         if args.file_type != "all":
             data["file_type"] = args.file_type
     strategy = getattr(args, "strategy", None)
@@ -406,6 +413,7 @@ def _scan(args, state, saved):
                 choices,
                 scan,
                 file_type=args.file_type,
+                sha256_only=args.sha256_only,
                 progress=meter,
             )
             data["impact"] = plan.impact(planned)
@@ -519,6 +527,8 @@ def dispatch(args, stack):
                     rows = [row for row in rows if row.group in selected]
                     if {row.group for row in rows} != selected:
                         raise ValueError("Selection includes a group with no planned action.")
+                if args.sha256_only and any(not (r.survivor.sha256 and r.target.sha256) for r in rows):
+                    raise ValueError("Selected actions rely on MD5. Create a new plan with --sha256-only.")
                 if live:
                     result = execute.apply(
                         rows, state, policy, client, allow_peers=data["allow_peers"], progress=meter
@@ -529,12 +539,25 @@ def dispatch(args, stack):
                         data = dict(data, actions=[r for r in data["actions"] if r["group"] in selected])
                     result = {"file": args.file, "plan": data, "approval": digest}
                 result["impact"] = plan.impact(rows)
+                if args.sha256_only or data.get("sha256_only"):
+                    result["sha256_only"] = True
                 if selected is not None:
                     result["selection"] = args.selection
                 return result
         if cmd == "sessions":
             directory = fs.checked(state / "sessions", missing=True)
-            return {"journals": sorted(map(str, directory.glob("*.jsonl")), reverse=True)}
+            paths = sorted(directory.glob("*.jsonl"), reverse=True)
+            result = {"journals": list(map(str, paths))}
+            if args.details:
+                details = []
+                for path in paths:
+                    try:
+                        summary = journal.session_summary(path)
+                    except (OSError, ValueError) as exc:
+                        summary = {"error": str(exc)}
+                    details.append({"path": str(path), **summary})
+                result["details"] = details
+            return result
         with progress.display(args) as meter:
             if cmd == "restore":
                 return restore(

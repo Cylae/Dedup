@@ -28,9 +28,23 @@ The executor flushes an intent to a new journal before each change. After succes
 
 ```powershell
 python -m dedup sessions
+python -m dedup sessions --details
 $journal = Read-Host 'Full path to the original session journal'
 python -m dedup restore $journal
 ```
+
+Use `sessions --details` to validate journals and count actions without
+accessing the staged data or Google Drive. A completed operation has both
+an intent and a matching completion record. An uncertain operation has
+only an intent. It may have finished before the interruption. The counts
+refer to journal records, so quarantining several hardlink names can
+produce several records for one file.
+
+Recovery candidates include quarantine, migration and DriveFS records plus
+interrupted hardlink replacements and permanent deletions. The count stays
+the same after a subsequent restore. Use `restore JOURNAL` to check which
+staged items still exist and can be recovered. Check uncertain Drive
+operations in Google Drive before taking further action.
 
 The preview checks the staged object against its recorded identity, length and SHA-256 or tree fingerprint. It walks eligible operations in reverse order. A torn final line is ignored. A malformed complete record stops recovery.
 
@@ -75,7 +89,8 @@ Choose a new, non-overlapping destination with at least the source size plus 100
 A saved extension exclusion stops the entire migration if a matching file
 is found. Restore checks the current exclusions on file destinations and
 inside migrated trees. It also checks for protected or excluded descendants
-of a directory destination before moving the tree. The DriveFS cache is
+of both the staged directory and its destination before moving the tree.
+An explicitly protected staged file remains in quarantine. The DriveFS cache is
 handled as a unit and uses directory protections rather than extension filters.
 
 Every file is copied into a newly created path. Dedup compares names, file lengths, SHA-256 digests and empty directories, then rechecks the source before and after staging it. A copy failure can leave a partial destination. Preserve the source and inspect that destination before retrying. The copy preserves file times where supported. It does not duplicate Windows security descriptors or guarantee identical filesystem metadata. Choose destination permissions carefully.

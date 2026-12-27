@@ -38,10 +38,10 @@ class CombinedReview(Sandbox):
         second = self.second / "two.txt"
         second.write_bytes(b"test")
 
-        def combined(roots, profiles, file_type, keep):
+        def combined(roots, profiles, file_type, keep, sha256_only):
             self.assertEqual(roots, self.roots)
             self.assertEqual(profiles(), ["archive:"])
-            return "mixed", "archive:", file_type, keep
+            return "mixed", "archive:", file_type, keep, sha256_only
 
         with (
             patch.object(picker, "choose_scope", side_effect=combined),
@@ -126,13 +126,13 @@ class CombinedReview(Sandbox):
         self.assertFalse((self.state / "settings.json").exists())
 
     def test_local_only_and_folder_modes_do_not_invoke_rclone(self):
-        with patch.object(picker, "choose_scope", return_value=("local", None, "all", "newest")):
+        with patch.object(picker, "choose_scope", return_value=("local", None, "all", "newest", False)):
             local = self.cli("one-click", "--choose", "--strategy", "quarantine")
         self.assertEqual(local["plan"]["policy"]["keep"], "newest")
         self.assertEqual(local["plan"]["roots"], self.roots)
         self.assertIsNone(local["plan"]["drive"])
         with (
-            patch.object(picker, "choose_scope", return_value=("folder", None, "all", "local")),
+            patch.object(picker, "choose_scope", return_value=("folder", None, "all", "local", False)),
             patch("dedup.__main__._choose_folder", return_value=str(self.files)),
         ):
             folder = self.cli("one-click", "--choose", "--strategy", "quarantine")
@@ -161,7 +161,7 @@ class CombinedReview(Sandbox):
     def test_drive_only_from_launcher_and_verified_trash(self):
         os.environ["DEDUP_DRIVE_FIXTURE"] = "pair"
         self.discover.return_value = ([], ["unavailable"])
-        with patch.object(picker, "choose_scope", return_value=("drive", "archive:", "all", "local")):
+        with patch.object(picker, "choose_scope", return_value=("drive", "archive:", "all", "local", False)):
             data = self.cli("one-click", "--choose", "--strategy", "drive-duplicates")
         self.assertEqual(data["plan"]["roots"], [])
         self.assertEqual(data["stats"]["local"], 0)
@@ -277,7 +277,7 @@ class CombinedReview(Sandbox):
         self.write("original", b"test")
         with (
             patch.object(
-                picker, "choose_scope", return_value=("folder-drive", "archive:", "all", "local")
+                picker, "choose_scope", return_value=("folder-drive", "archive:", "all", "local", False)
             ),
             patch("dedup.__main__._choose_folder", return_value=str(self.files)),
         ):
@@ -324,7 +324,7 @@ class GuidedReview(Sandbox):
         self.enterContext(patch("webbrowser.open", return_value=True))
         self.enterContext(patch("dedup.filesystem.local_drives", return_value=([str(self.files)], [])))
         self.enterContext(
-            patch.object(picker, "choose_scope", return_value=("local", None, "all", "local"))
+            patch.object(picker, "choose_scope", return_value=("local", None, "all", "local", False))
         )
         self.choose = self.enterContext(
             patch.object(picker, "choose_strategy", return_value=("quarantine", False))
@@ -482,7 +482,7 @@ class ScopePicker(unittest.TestCase):
                 buttons["Choose folder…"].invoke()
 
             self.assertEqual(
-                self.interact(lambda: ["archive:"], select), (mode, "archive:", "all", "local")
+                self.interact(lambda: ["archive:"], select), (mode, "archive:", "all", "local", False)
             )
 
     def test_only_profile_is_ready_to_scan(self):
@@ -494,8 +494,17 @@ class ScopePicker(unittest.TestCase):
             start.invoke()
 
         self.assertEqual(
-            self.interact(lambda: ["archive:"], select), ("mixed", "archive:", "all", "local")
+            self.interact(lambda: ["archive:"], select), ("mixed", "archive:", "all", "local", False)
         )
+
+    def test_sha256_switch_available_for_drive(self):
+        def select(buttons, combo):
+            toggle = next(w for w in combo.master.winfo_children() if w.winfo_class()=="TCheckbutton")
+            self.assertTrue(toggle.instate(["disabled"]))
+            buttons["Google Drive only"].invoke()
+            toggle.invoke()
+            buttons["Choose folder…"].invoke()
+        self.assertEqual(self.interact(lambda:["archive:"], select), ("drive","archive:","all","local",True))
 
     def test_multiple_file_families(self):
         def select(buttons, combo):
@@ -509,7 +518,7 @@ class ScopePicker(unittest.TestCase):
             frame.winfo_children()[0].current(3)
             buttons["Choose folder…"].invoke()
 
-        self.assertEqual(self.interact(lambda: [], select), ("folder", None, "video,text", "newest"))
+        self.assertEqual(self.interact(lambda: [], select), ("folder", None, "video,text", "newest", False))
 
     def test_multiple_profiles_require_explicit_selection(self):
         profiles = Mock(return_value=["account one:", "account two:"])
@@ -523,7 +532,7 @@ class ScopePicker(unittest.TestCase):
             combo.event_generate("<<ComboboxSelected>>")
             start.invoke()
 
-        self.assertEqual(self.interact(profiles, select), ("mixed", "account two:", "all", "local"))
+        self.assertEqual(self.interact(profiles, select), ("mixed", "account two:", "all", "local", False))
 
     def test_missing_profile_blocks_combined_scan_but_allows_local_choice(self):
         def select(buttons, combo):
@@ -534,7 +543,7 @@ class ScopePicker(unittest.TestCase):
             start.invoke()
 
         for profiles in (Mock(return_value=[]), Mock(side_effect=OSError("rclone missing"))):
-            self.assertEqual(self.interact(profiles, select), ("local", None, "all", "local"))
+            self.assertEqual(self.interact(profiles, select), ("local", None, "all", "local", False))
 
     def test_strategy_dialog_warns_and_suggests_report_when_drive_is_kept(self):
         remote = Entry("archive:photo", 4, 0, "ID", source="drive", md5="a" * 32)

@@ -136,6 +136,7 @@ def customize(args, saved, state, ask):
     if args.drive is not None:
         options.append(("drive_checkers", "Drive parallel requests", "1 to 16", limit))
         options.append(("drive_tps", "Drive requests/second", "1 to 20", limit))
+        options.append(("sha256_only", "Require SHA-256", "yes or no", toggle))
         choices["drive_checkers"] = drive.CHECKERS
         choices["drive_tps"] = drive.TPS
     out("\n" + terminal.heading("Preview settings for this run", sys.stderr))

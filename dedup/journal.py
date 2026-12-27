@@ -3,6 +3,8 @@
 import hashlib
 import os
 import re
+from collections import Counter
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,8 +53,11 @@ class Journal:
             ) from error
 
     def _write(self, record):
-        if os.fstat(self.stream.fileno()).st_nlink != 1:
+        info = os.fstat(self.stream.fileno())
+        if info.st_nlink != 1:
             raise ValueError("Journal acquired another hardlink.")
+        if info.st_size != self.stream.tell() or not os.path.samestat(info, self.path.lstat()):
+            raise ValueError("Journal was resized or replaced while the batch was running.")
         data = encode(record) + b"\n"
         if self.stream.write(data) != len(data):
             raise OSError("Short journal write.")
@@ -87,9 +92,9 @@ class Journal:
         log.debug("journal done id=%s", op)
 
 
-def read(path: Path) -> list[dict]:
-    """Ignore only an incomplete final line. A completed corrupt record stops all recovery."""
-    records: dict[str, dict] = {}
+def _records(path: Path) -> Iterator[dict]:
+    """Validate consecutive intent/outcome pairs. Keep only the IDs for duplicate checks."""
+    seen: set[str] = set()
     pending = None
     with fs.lease(single(path)) as stream:
         for line in stream:
@@ -107,20 +112,21 @@ def read(path: Path) -> list[dict]:
                 raise ValueError("Invalid journal version or operation ID.")
             op = row["id"]
             if row.get("phase") == "done":
-                if op != pending or row != {
+                if pending is None or row != {
                     "v": 1,
-                    "id": op,
+                    "id": pending["id"],
                     "phase": "done",
-                    "proof": records[op]["proof"],
+                    "proof": pending["proof"],
                 }:
                     raise ValueError("Journal outcome has no matching intent.")
-                records[op]["phase"] = "done"
+                pending["phase"] = "done"
+                yield pending
                 pending = None
                 continue
             proof = row.pop("proof", None)
             if (
                 pending
-                or op in records
+                or op in seen
                 or row.get("phase") != "intent"
                 or proof != _proof(row)
                 or set(row)
@@ -136,6 +142,35 @@ def read(path: Path) -> list[dict]:
                 or not row["identity"]
             ):
                 raise ValueError("Invalid or conflicting journal intent.")
-            records[op] = {**row, "proof": proof}
-            pending = op
-    return list(records.values())
+            seen.add(op)
+            pending = {**row, "proof": proof}
+    if pending is not None:
+        yield pending
+
+
+def read(path: Path) -> list[dict]:
+    """Validate the entire journal before any of its operations can be restored."""
+    return list(_records(path))
+
+
+def recovery_candidate(row: dict) -> bool:
+    """Only interrupted replacements or deletions may have retained a staged copy."""
+    return row["action"] in LOCAL and (
+        row["action"] not in ("hardlink", "delete") or row["phase"] == "intent"
+    )
+
+
+def session_summary(path: Path) -> dict:
+    """Summarize validated records without opening staged files or contacting Drive."""
+    actions: Counter[str] = Counter()
+    completed = candidates = 0
+    for row in _records(path):
+        actions[row["action"]] += 1
+        completed += row["phase"] == "done"
+        candidates += recovery_candidate(row)
+    return {
+        "completed": completed,
+        "uncertain": actions.total() - completed,
+        "recovery_candidates": candidates,
+        "actions": dict(actions),
+    }

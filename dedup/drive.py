@@ -299,7 +299,8 @@ class Drive:
         self.skipped = 0
         root = normalize(remote)
         self._backend(root)
-        prefix = root if root.endswith(":") else root + "/"
+        # Only the first colon separates the profile. A folder can itself end in ":".
+        prefix = root + "/" if root.partition(":")[2] else root
         names: Counter[str] = Counter()
         ids: Counter[str] = Counter()
         candidates = []
@@ -360,17 +361,18 @@ class Drive:
         for depth, leaf in enumerate(parts):
             folder = name + ":" + "/".join(parts[:depth])
             directory = depth < len(parts) - 1
-            rows = self._list(folder, "--max-depth", "1", *(() if directory else _HASHES))
+            # The profile's owner-only setting can hide another object with
+            # this name. Check all siblings before the separate ownership test.
+            rows = self._list(
+                folder,
+                "--max-depth",
+                "1",
+                "--drive-auth-owner-only=false",
+                *(() if directory else _HASHES),
+            )
             found = [r for r in rows if r.get("Path") == leaf]
             if len(found) != 1 or found[0].get("IsDir") is not directory:
                 raise ValueError(f"Missing or ambiguous Drive path {path}.")
-        if owned:
-            # Keep the unfiltered ambiguity check above. A shared file can
-            # disappear when its owner revokes access.
-            rows = self._list(folder, "--max-depth", "1", "--drive-auth-owner-only=true", *_HASHES)
-            owned_rows = [r for r in rows if r.get("Path") == leaf]
-            if len(owned_rows) != 1 or owned_rows[0] != found[0]:
-                raise ValueError(f"Drive ownership could not be verified: {path}")
         try:
             actual = _entry(path, found[0])
         except (KeyError, TypeError, ValueError) as exc:
@@ -383,6 +385,17 @@ class Drive:
             or actual.md5 != entry.md5
         ):
             raise ValueError(f"Drive file changed since the scan: {path}")
+        if owned:
+            rows = self._list(folder, "--max-depth", "1", "--drive-auth-owner-only=true", *_HASHES)
+            owned_rows = [r for r in rows if r.get("Path") == leaf]
+            try:
+                # Parse both observations strictly. Dict equality accepts 0 for
+                # false and 1 for true even in malformed file metadata.
+                confirmed = len(owned_rows) == 1 and _entry(path, owned_rows[0]) == actual
+            except (KeyError, TypeError, ValueError):
+                confirmed = False
+            if not confirmed:
+                raise ValueError(f"Drive ownership could not be verified: {path}")
 
     def trash(self, entry: Entry) -> None:
         if entry.protected:

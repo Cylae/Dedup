@@ -136,6 +136,8 @@ def show(data: dict, *, limit=None):
             print(f"Potential savings  {size(stats['potential'])}")
         for warning in data["warnings"]:
             print(f"Warning  {warning}")
+    if data.get("sha256_only"):
+        print("Evidence  SHA-256 only")
     if data.get("command") == "scan":
         for group in _visible(data["groups"], limit, "groups"):
             print(f"\n{group['kind']}  {group['evidence']}  {group['potential']:,} potential bytes")
@@ -211,8 +213,24 @@ def status(data):
             print(f"  {key.replace('_', ' ').title():<16} {text}")
     elif "journals" in data:
         print(f"Recovery journals  {len(data['journals']):,}")
-        for path in data["journals"]:
-            print(f"  {path}")
+        if "details" not in data:
+            for path in data["journals"]:
+                print(f"  {path}")
+        else:
+            for item in data["details"]:
+                print(f"  {item['path']}")
+                if "error" in item:
+                    print(f"    Cannot validate  {item['error']}")
+                    continue
+                terminal.fields(
+                    f"    Completed {item['completed']:,}",
+                    f"Uncertain {item['uncertain']:,}",
+                    f"Recovery candidates {item['recovery_candidates']:,}",
+                )
+                for kind, count in sorted(item["actions"].items()):
+                    print(f"    {kind}  {count:,}")
+            if data["details"]:
+                print("Journal counts only. Preview restore to check availability.")
     elif "items" in data:
         print(f"Recovery items  {len(data['items']):,}")
         for row in data["items"]:

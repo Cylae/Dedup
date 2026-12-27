@@ -95,6 +95,23 @@ class Metadata(unittest.TestCase):
             (entry,) = self.scan(dict(FILE, Hashes={hash_name: "a" * length}))
             self.assertEqual(getattr(entry, hash_name), "a" * length)
 
+    def test_folder_ending_in_colon_is_not_the_remote_root(self):
+        self.listing.return_value = [dict(FILE, Path="a/b.txt")]
+        for root in ("archive:Photos:", "archive:Paris/2026:", "archive::"):
+            with self.subTest(root=root):
+                (entry,) = self.client.inventory(root + "/")
+                self.assertEqual(entry.path, root + "/a/b.txt")
+                self.assertTrue(within(entry.path, root))
+
+    def test_large_listing_counts_ambiguous_names_and_ids_across_batches(self):
+        count = 10_000
+        rows = [dict(FILE, Path=f"season/{n}.txt", ID=str(n)) for n in range(count)]
+        rows.extend((dict(rows[0], ID="extra", Hashes={}), dict(rows[1], Path="elsewhere", IsDir=True)))
+        self.listing.return_value = iter(rows)
+        accepted = self.client.inventory("archive:Photos")
+        self.assertEqual(self.client.skipped, 4)
+        self.assertEqual([e.identity for e in accepted], [str(n) for n in range(2, count)])
+
     def test_duplicate_paths_and_ids_count_even_ineligible_records(self):
         for extra in (
             dict(FILE, ID="other", Hashes={}),
@@ -172,6 +189,44 @@ class Metadata(unittest.TestCase):
         self.listing.return_value = [dict(Path="Photos", IsDir=True)] * 2
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             self.client.trash(replace(entry, path=FOLDER + "/photo.jpg"))
+
+    def test_unfiltered_verification_stops_on_a_hidden_same_name_sibling(self):
+        (entry,) = self.scan(FILE)
+
+        def listing(path, *options):
+            # A profile with auth_owner_only enabled can hide an unowned sibling.
+            if "--drive-auth-owner-only=false" in options:
+                return [FILE, dict(FILE, ID="shared")]
+            return [FILE]
+
+        self.listing.side_effect = listing
+        for owned in (True, False):
+            with self.subTest(owned=owned), self.assertRaisesRegex(ValueError, "ambiguous"):
+                self.client.verify(entry, owned=owned)
+
+    def test_ownership_check_requires_current_metadata_and_distinct_listing(self):
+        (entry,) = self.scan(FILE)
+        for rows in (
+            [],
+            [dict(FILE, ID="other")],
+            [dict(FILE, Size=True)],
+            [dict(FILE, IsDir=0)],
+            [dict(FILE, ModTime="invalid")],
+            [dict(FILE, Hashes={})],
+            [FILE, FILE],
+        ):
+            self.listing.side_effect = [[FILE], rows]
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "ownership"):
+                self.client.verify(entry, owned=True)
+            self.assertIn("--drive-auth-owner-only=true", self.listing.call_args.args)
+
+    def test_owner_listing_ignores_inconsequential_display_differences(self):
+        (entry,) = self.scan(FILE)
+        self.listing.side_effect = [
+            [FILE],
+            [dict(FILE, MimeType="application/octet-stream", ModTime="1970-01-01T00:00:01.234567891Z")],
+        ]
+        self.client.verify(entry, owned=True)
 
 
 class Transport(unittest.TestCase):

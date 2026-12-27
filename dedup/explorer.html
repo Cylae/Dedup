@@ -79,6 +79,9 @@ th {font-weight:600; color:var(--muted)}
 input {width:100%; padding-left:2.5rem}
 input::placeholder {color:var(--muted)}
 #reset {color:var(--teal); border-color:transparent; background:none}
+.pages {padding:.7rem 1.25rem; border-bottom:1px solid var(--rule)}
+.pages button,.pages input {font-size:.86rem; padding:.35rem .7rem; min-height:2.2rem}
+.pages input {width:6.5rem}
 .columns,.open {display:grid; grid-template-columns:var(--cols); align-items:center; gap:1rem; text-align:right}
 .columns {padding:.9rem 1.25rem .9rem 4rem; color:var(--muted); font-size:.84rem; font-weight:600}
 .columns span:first-child,.columns span:nth-child(2) {text-align:left}
@@ -149,7 +152,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
   article>.row {padding:0 .65rem 0 0; gap:.1rem}
   .mark {align-self:flex-start; margin-top:.5rem}
   .mark:focus-visible {outline-offset:-2px}
-  nav.row {justify-content:center; padding:.65rem}
+  nav.row,.pages {justify-content:center; padding:.65rem}
   #range {width:100%; text-align:center; order:-1}
 }
 </style>
@@ -244,11 +247,21 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
       <strong id="selection-count" role="status"></strong>
       <button id="save-selection" class="export" disabled>Export selection</button>
     </div>
+    <p id="action-breakdown" class="muted small" hidden></p>
     <p id="selection-danger" hidden>Includes permanent local deletion. No undo.</p>
     <p class="small muted">Includes every planned action in matching groups across all pages. To export bookmarks only, turn on Shortlist.</p>
     <p class="small muted">Preview with <code>dedup apply PLAN --selection Dedup_Selection.json</code>. Use the new approval hash for this selection.</p>
   </section>
   <section aria-label="Duplicate groups" class="panel" id="results">
+    <div class="row pages small">
+      <button id="mark-page">Bookmark page</button>
+      <div id="jump" class="row" hidden>
+        <label for="page-number">Page</label>
+        <input id="page-number" type="number" inputmode="numeric" min="1" step="1" required aria-describedby="page-count">
+        <span id="page-count" class="muted"></span>
+        <button id="go">Go</button>
+      </div>
+    </div>
     <div class="columns" aria-hidden="true"><span>Suggested survivor</span><span>Location</span><span>Copies</span><span>File size</span><span>Potential</span><span></span></div>
     <div id="groups"></div>
     <div id="empty" hidden><strong id="empty-title"></strong><p class="muted" id="empty-text"></p></div>
@@ -343,6 +356,7 @@ function describeScan() {
     byId("sources").hidden = false;
   }
   byId("scope").textContent = count(stats.indexed) + " indexed · " + count(stats.skipped) + " skipped";
+  if (scan.sha256_only) byId("scope").textContent += " · SHA-256 only";
   if (scan.file_type) byId("scope").textContent += " · Scanned " +
     scan.file_type.split(",").map(k => typeLabels[k]).join(", ");
   if (warnings.length) {
@@ -376,7 +390,8 @@ function selectionData() {
 function summarize() {
   const kinds = {local:0, mixed:0, drive:0};
   let potential = 0, files = 0, offset = 0;
-  let planned = 0, actions = 0, bytes = 0, permanent = false;
+  const impact = new Map();
+  let planned = 0, actions = 0, bytes = 0;
   for (const group of matches) {
     kinds[group.kind]++;
     potential += group.potential;
@@ -387,14 +402,21 @@ function summarize() {
         if (!Object.hasOwn(actionLabels,entry.decision)) continue;
         actions++;
         bytes += entry.size;
-        if (entry.decision === "delete") permanent = true;
+        const detail = impact.get(entry.decision) || {items:0, bytes:0};
+        detail.items++;
+        detail.bytes += entry.size;
+        impact.set(entry.decision,detail);
       }
     }
   }
   byId("save-selection").disabled = !actions;
   byId("selection-count").textContent = count(planned) + (planned === 1 ? " planned group · " : " planned groups · ") +
     count(actions) + (actions === 1 ? " action · " : " actions · ") + size(bytes) + " affected";
-  byId("selection-danger").hidden = !permanent;
+  byId("selection-danger").hidden = !impact.has("delete");
+  byId("action-breakdown").hidden = !actions;
+  byId("action-breakdown").textContent = Array.from(impact, ([kind,detail]) =>
+    actionLabels[kind] + " " + count(detail.items) + " (" + size(detail.bytes) + ")"
+  ).join(" · ");
   byId("potential").textContent = size(potential);
   byId("potential").title = count(potential) + " bytes";
   byId("total").textContent = count(matches.length);
@@ -451,6 +473,7 @@ function groupTypes(group) {
 
 function filter() {
   clearTimeout(timer);
+  byId("results").inert = false;
   query = search.value.trim().toLowerCase();
   const savedOnly = shortlist.getAttribute("aria-pressed") === "true";
   const family = typeBits.get(fileType.value);
@@ -553,6 +576,12 @@ function groupRow(group) {
     if (open) article.lastChild.remove();
     else article.append(expand(group));
   };
+  article.onkeydown = event => {
+    if (event.key === "Escape" && button.getAttribute("aria-expanded") === "true") {
+      button.click();
+      button.focus();
+    }
+  };
   mark.append(icon("bookmark"));
   mark.setAttribute("aria-label","Shortlist group for " + visible(keeper.path));
   function paint() {
@@ -564,6 +593,7 @@ function groupRow(group) {
     if (!selected.delete(group.id)) selected.add(group.id);
     byId("saved").textContent = count(selected.size);
     paint();
+    updateMarkPage();
     if (shortlist.getAttribute("aria-pressed") === "true") {
       matches = matches.filter(g => selected.has(g.id));
       summarize();
@@ -577,10 +607,31 @@ function groupRow(group) {
   return article;
 }
 
+function updateMarkPage() {
+  const rows = matches.slice(current,current + pageSize);
+  const add = rows.filter(g => !selected.has(g.id)).length;
+  const button = byId("mark-page");
+  button.disabled = !add;
+  button.textContent = !rows.length ? "Bookmark page" : add ? "Bookmark page (+" + add + ")" : "Page bookmarked";
+}
+
+byId("mark-page").onclick = () => {
+  for (const group of matches.slice(current,current + pageSize)) selected.add(group.id);
+  byId("saved").textContent = count(selected.size);
+  page(current);
+  shortlist.focus();
+};
+
+const pageNumber = byId("page-number");
 function page(offset) {
   current = offset;
   const total = matches.length, end = Math.min(total,current + pageSize);
   byId("groups").replaceChildren(...matches.slice(current,end).map(groupRow));
+  updateMarkPage();
+  byId("jump").hidden = total <= pageSize;
+  pageNumber.max = Math.max(1,Math.ceil(total/pageSize));
+  pageNumber.value = 1 + current/pageSize;
+  byId("page-count").textContent = "of " + count(pageNumber.max);
   byId("range").textContent = total ? count(current+1) + "–" + count(end) + " of " + count(total) + (total === 1 ? " group" : " groups") : "0 groups";
   byId("prev").disabled = !current;
   byId("next").disabled = end >= total;
@@ -627,6 +678,8 @@ byId("save-selection").onclick = () => {
 for (const input of [show,locationFilter,fileType,order]) input.onchange = filter;
 search.oninput = () => {
   clearTimeout(timer);
+  // Keep the previous rows from re-enabling exports during the search delay.
+  byId("results").inert = true;
   byId("export").disabled = true;
   byId("save-selection").disabled = true;
   timer = setTimeout(filter,120);
@@ -641,13 +694,20 @@ byId("reset").onclick = () => {
   shortlist.setAttribute("aria-pressed","false");
   filter();
 };
-for (const [id,delta] of [["prev",-pageSize],["next",pageSize]]) {
-  byId(id).onclick = () => {
-    page(current+delta);
-    byId("results").scrollIntoView();
-    byId("groups").querySelector("button").focus({preventScroll:true});
-  };
+function goTo(offset) {
+  page(offset);
+  byId("results").scrollIntoView();
+  byId("groups").querySelector("button").focus({preventScroll:true});
 }
+byId("prev").onclick = () => goTo(current-pageSize);
+byId("next").onclick = () => goTo(current+pageSize);
+byId("go").onclick = () => {
+  if (pageNumber.reportValidity()) goTo((pageNumber.valueAsNumber-1)*pageSize);
+};
+pageNumber.onkeydown = event => {
+  if (event.key === "Enter") byId("go").click();
+  if (event.key === "Escape") pageNumber.value = 1 + current/pageSize;
+};
 async function unpack() {
   if (typeof DecompressionStream === "undefined") {
     throw new Error("Open this large report in a current version of Edge, Chrome or Firefox.");

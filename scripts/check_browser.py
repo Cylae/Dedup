@@ -12,8 +12,75 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(root: Path, pw):
-    shutil.copyfile(ROOT / "dist" / "dedup.pyz", root / "dedup.pyz")
+def check_large_report(root, page, data):
+    """Split one synthetic group across gzip parts in the portable renderer."""
+    sys.path.insert(0, str(root / "dedup.pyz"))
+    try:
+        from dedup.explorer import render
+    finally:
+        sys.path.pop(0)
+
+    template = data["groups"][0]
+    original = template["entries"][0]
+    groups, actions = [], []
+    for i in range(60):
+        copies = 2050 if i == 0 else 2
+        entries = []
+        for j in range(copies):
+            name = f"synthetic-group-{i}-copy-{j}.txt"
+            entries.append(dict(original, path=name, identity=name, peers=[name]))
+        group = dict(
+            template, id=f"group-{i}", entries=entries, potential=(copies - 1) * original["size"]
+        )
+        groups.append(group)
+        actions.extend(
+            dict(group=group["id"], target=target, survivor=entries[0], action="quarantine")
+            for target in entries[1:]
+        )
+    saved = dict(data["plan"], actions=actions)
+    sample = dict(data, groups=groups, plan=saved, approval="synthetic", comparison=[])
+    path = root / "synthetic.html"
+    html = render(sample)
+    assert html.count('class="part"') > 1
+    path.write_text(html, encoding="utf-8")
+    page.goto(path.as_uri())
+    expect(page.locator("#total")).to_have_text("60")
+    expect(page.locator("#files")).to_have_text("2,168")
+    expect(page.locator("#selection-count")).to_contain_text("2,108 actions")
+    page.locator("#search").fill("copy-2049.txt")
+    expect(page.locator("#total")).to_have_text("1")
+    expect(page.locator("#selection-count")).to_contain_text("2,049 actions")
+    row = page.locator(".open").first
+    row.press("Enter")
+    expect(page.locator(".item").nth(1)).to_contain_text("copy-2049.txt")
+    page.locator(".more").press("Enter")
+    expect(page.locator(".item")).to_have_count(50)
+    page.keyboard.press("Escape")
+    expect(row).to_be_focused()
+    expect(row).to_have_attribute("aria-expanded", "false")
+    page.locator("#reset").click()
+    number = page.locator("#page-number")
+    number.fill("4")
+    number.press("Enter")
+    expect(page.locator("#range")).to_contain_text("1–25")
+    number.fill("3")
+    number.press("Enter")
+    expect(page.locator(".mark").first).to_be_focused()
+    expect(page.locator("#range")).to_contain_text("51–60")
+    page.locator("#mark-page").press("Space")
+    expect(page.locator("#shortlist")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#total")).to_have_text("10")
+    with page.expect_download() as downloaded:
+        page.locator("#save-selection").click()
+    selection = root / "synthetic.json"
+    downloaded.value.save_as(selection)
+    assert json.loads(selection.read_bytes())["groups"] == [f"group-{i}" for i in range(50, 60)]
+    print("Compressed report, keyboard navigation and batch selection OK")
+
+
+def check(root: Path, pw, archive: Path = ROOT / "dist" / "dedup.pyz"):
+    shutil.copyfile(archive, root / "dedup.pyz")
     launcher = root / "One-Click.cmd"
     shutil.copyfile(ROOT / "One-Click.cmd", launcher)
     source = root / "files"
@@ -42,7 +109,7 @@ def check(root: Path, pw):
     )
     browser = pw.chromium.launch(channel="msedge", headless=True)
     page = browser.new_page(viewport={"width": 1280, "height": 850})
-    page.set_default_timeout(6000)
+    page.set_default_timeout(15000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(Path(data["reports"][0]).as_uri())
@@ -57,6 +124,7 @@ def check(root: Path, pw):
         page.set_viewport_size({"width": width, "height": 844})
         print("width", width, page.evaluate("document.documentElement.scrollWidth"))
         assert page.evaluate("document.documentElement.scrollWidth") <= width
+    check_large_report(root, page, data)
     browser.close()
     assert not errors, errors
     args = ("apply", data["file"], "--selection", file)

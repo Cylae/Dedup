@@ -7,18 +7,20 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from dedup import execute, filesystem, journal
+from dedup import drive, execute, filesystem, journal
 from dedup.storage import locked
 from tests.support import ROOT, Sandbox
 
 # Deliberately skip context-manager cleanup to emulate a killed application.
 CRASH = """
 import os,sys
-from dedup import filesystem, journal
+from dedup import drive, filesystem, journal
 from dedup.__main__ import main
 where=sys.argv[1]
 rename=filesystem.rename
 write=journal.Journal._write
+remove=filesystem.discard
+drive._command=lambda *_: (sys.executable,"-B","-I","tests/fixtures/fake_rclone.py")
 
 def move(source,dest):
     rename(source,dest)
@@ -31,6 +33,8 @@ def log(self,row):
         os._exit(79)
 
 def discard(path):
+    if where=="discarded":
+        remove(path)
     os._exit(79)
 
 filesystem.rename=move
@@ -104,6 +108,30 @@ class Termination(Sandbox):
         (path,) = self.cli("sessions")["journals"]
         self.cli("restore", path, "--execute", "RESTORE")
         self.assertEqual(self.original.read_bytes(), (dest / "a").read_bytes())
+
+    def test_permanent_delete_crashes_before_and_after_discard(self):
+        fixture = ROOT / "tests" / "fixtures" / "fake_rclone.py"
+        with (
+            patch.object(drive, "_command", return_value=(sys.executable, "-B", "-I", str(fixture))),
+            patch.dict(os.environ, DEDUP_DRIVE_FIXTURE="match"),
+        ):
+            for phase, status in (("renamed", "restored"), ("discarded", "unavailable")):
+                with self.subTest(phase=phase):
+                    target = self.write(phase, b"test")
+                    data = self.preview(
+                        "--strategy", "free-local", "--drive", "archive:", name=phase + ".json"
+                    )
+                    previous = set(self.cli("sessions")["journals"])
+                    self.crash(phase, "apply", data["file"], "--execute", data["approval"])
+                    (path,) = set(self.cli("sessions")["journals"]) - previous
+                    self.assertFalse(target.exists())
+                    (item,) = self.cli("restore", path, "--execute", "RESTORE")["items"]
+                    self.assertEqual((item["phase"], item["status"]), ("intent", status))
+                    if phase == "renamed":
+                        self.assertEqual(target.read_bytes(), b"test")
+                        target.write_bytes(b"restored")
+                    else:
+                        self.assertFalse(target.exists())
 
 
 class ConcurrentChanges(Sandbox):
@@ -211,3 +239,39 @@ class ConcurrentChanges(Sandbox):
             self.cli("migrate", self.files, dest, "--execute", "MIGRATE", error=True)
         self.assertEqual(self.keep.read_bytes(), b"duplicate")
         self.assertEqual((dest / "keep").read_bytes(), b"DIFFERENT")
+
+    def test_migration_rollback_never_moves_a_substituted_staging_tree(self):
+        displaced = self.root / "displaced"
+        move = filesystem.rename
+
+        def change(source, target):
+            move(source, target)
+            if source == self.files:
+                move(target, displaced)
+                target.mkdir()
+                (target / "unrelated").write_bytes(b"another writer")
+
+        with patch.object(filesystem, "rename", side_effect=change):
+            self.cli("migrate", self.files, self.root / "new", "--execute", "MIGRATE", error=True)
+        self.assertFalse(self.files.exists())
+        self.assertEqual((displaced / "keep").read_bytes(), b"duplicate")
+        (path,) = self.cli("sessions")["journals"]
+        (item,) = self.cli("restore", path)["items"]
+        self.assertEqual(item["status"], "rejected")
+        self.assertEqual((Path(item["staged"]) / "unrelated").read_bytes(), b"another writer")
+
+    def test_truncated_active_journal_stops_before_next_move(self):
+        self.write("third")
+        data = self.preview("--protect", self.keep)
+        first, second = (Path(r["target"]["path"]) for r in data["plan"]["actions"])
+        write = journal.Journal._write
+
+        def change(log, row):
+            write(log, row)
+            if row["phase"] == "done":
+                log.path.write_bytes(b"")
+
+        with patch.object(journal.Journal, "_write", change):
+            self.commit_plan(data, error=True)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())

@@ -171,6 +171,7 @@ class Scanner:
         *,
         include_empty=False,
         file_type="all",
+        sha256_only=False,
         jobs="auto",
         cache=False,
         progress=None,
@@ -182,6 +183,7 @@ class Scanner:
         self.empty = include_empty
         self.file_type = filetypes.selection(file_type)
         self.types = set(self.file_type.split(","))
+        self.sha256_only = sha256_only
         self.jobs = jobs
         self.worker_limit = media.AUTO_LIMIT if jobs == "auto" else jobs
         self.cache = cache
@@ -491,6 +493,12 @@ class Scanner:
                     client.cancel_inventory()
                 raise
             if remote:
+                if self.sha256_only:
+                    before = len(evidence)
+                    evidence[:] = [e for e in evidence if e.sha256]
+                    if omitted := before - len(evidence):
+                        self.stats["skipped"] += omitted
+                        self.warnings.insert(0, f"Drive: skipped {omitted:,} files without SHA-256.")
                 self.stats["skipped"] += getattr(client, "skipped", len(client.warnings))
                 for warning in client.warnings:
                     log.warning("Drive: %s", warning)

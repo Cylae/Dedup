@@ -103,6 +103,7 @@ class ExplorerTests(unittest.TestCase):
         data = report()
         data.update(
             command="one-click",
+            sha256_only=True,
             file="plan.json",
             approval="abc",
             plan=dict(
@@ -155,6 +156,7 @@ class ExplorerTests(unittest.TestCase):
         ready.then(() => {
         assert.equal(elements.review.hidden,false);
         assert.equal(elements.loading.hidden,true);
+        assert.match(elements.scope.textContent,/SHA-256 only/);
         assert.match(elements["plan-title"].textContent,/1 action /);
         const rows = elements.groups;
         assert.equal(elements.sources.hidden,false);
@@ -167,6 +169,27 @@ class ExplorerTests(unittest.TestCase):
         assert.equal(elements["planned-filter"].hidden,false);
         assert.deepEqual(selectionData(),{format:"dedup-selection-1",plan:"abc",groups:["group-8"]});
         assert.equal(elements["save-selection"].disabled,false);
+        assert.equal(elements["page-count"].textContent,"of 2");
+        assert.equal(elements["mark-page"].textContent,"Bookmark page (+25)");
+        elements.next.onclick();
+        assert.equal(elements["page-number"].value,2);
+        elements["mark-page"].onclick();
+        assert.equal(selected.size,3);
+        assert.equal(elements["mark-page"].disabled,true);
+        assert.deepEqual(selectionData().groups,["group-8"]);
+        shortlist.onclick();
+        assert.equal(matches.length,3);
+        assert.equal(elements.jump.hidden,true);
+        assert.equal(elements["save-selection"].disabled,true);
+        selected.clear();
+        elements.reset.onclick();
+        search.value = "group-8";
+        search.oninput();
+        assert.equal(elements.results.inert,true);
+        assert.equal(elements["save-selection"].disabled,true);
+        assert.equal(elements.export.disabled,true);
+        elements.reset.onclick();
+        assert.equal(elements.results.inert,false);
         show.value = "delete";
         show.onchange();
         assert.equal(elements["save-selection"].disabled,true);
@@ -175,6 +198,13 @@ class ExplorerTests(unittest.TestCase):
         show.onchange();
         assert.equal(matches.length,1);
         assert.equal(elements["selection-danger"].hidden,true);
+        assert.equal(elements["action-breakdown"].textContent,"Quarantine 1 (1 KiB)");
+        const pair = matches[0].entries;
+        pair.push({...pair[1],path:"extra",decision:"hardlink"});
+        filter();
+        assert.match(elements["action-breakdown"].textContent,/Hardlinks 1 \(1 KiB\)/);
+        assert.match(elements["selection-count"].textContent,/2 actions/);
+        pair.pop();
         show.value = "planned";
         show.onchange();
         assert.equal(matches.length,1);

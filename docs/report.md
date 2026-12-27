@@ -34,7 +34,9 @@ With a saved plan, you can export a smaller batch from the report. Choose
 the entire original plan.
 
 1. Filter groups by action, location or filename. For bookmarks only, turn on
-   **Shortlist**. Check the planned group count and affected size.
+   **Shortlist**. Check the planned group count, affected size and breakdown
+   by action. A group can include both quarantine and hardlink actions, for
+   example. The breakdown counts both even when the filter matches only one.
 2. Choose **Export selection**. Each matching group includes all its planned
    actions, even if a single filename or action matched. The download covers
    every matching page. Groups without actions are omitted.
@@ -76,10 +78,18 @@ omitted at scan time, start a new scan with a broader selection.
 3. Expand a row. The suggested survivor comes first, then any search matches.
    Inspect modification times in UTC, file identities and checksums. Use
    **Show more copies** for groups with over 25 entries.
-4. Select the bookmark beside each group to keep it on your shortlist. To
+4. Select the bookmark beside each group to keep it on your shortlist.
+   **Bookmark page** adds all groups on the current page and preserves
+   bookmarks on other pages. It does not activate the shortlist filter. To
    export all bookmarked groups, choose **Reset filters**, then **Shortlist**,
    then **Export matches as CSV**. Closing or reloading the page clears the
    shortlist.
+
+Pages contain up to 25 groups. Enter a page number above the list and press
+**Enter** or **Go** to jump to it. **Escape** resets the page number field.
+Use **Tab** to move between bookmarks and group headings. **Space** toggles
+the focused button. Inside an expanded group, **Escape** collapses the
+details and returns focus to the heading.
 
 The download includes every copy in every matching group, including survivors
 and entries on other pages. Search and filters narrow the export. The

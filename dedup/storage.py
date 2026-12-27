@@ -68,7 +68,10 @@ def _invalid(token):
 
 
 def parse(data: bytes):
-    return json.loads(data.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid)
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid)
+    except RecursionError as exc:
+        raise ValueError("JSON nesting is too deep.") from exc
 
 
 def encode(data, *, pretty=False) -> bytes:

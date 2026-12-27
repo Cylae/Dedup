@@ -19,13 +19,20 @@ class Tree:
     size: int
 
 
+def guard_tree_policy(path: Path, state: Path, policy: Policy):
+    """A directory move also moves any protected or excluded descendants."""
+    if overlap(path, state) or any(
+        overlap(path, Path(p)) for p in (*policy.exclude, *policy.protect) if not remote(p)
+    ):
+        raise ValueError(f"Protected or excluded directory: {path}")
+
+
 def guard_tree(path: Path, state: Path, policy: Policy, *, cache=False):
+    guard_tree_policy(path, state, policy)
     if (
         not path.name
-        or overlap(path, state)
         or (not cache and reserved(path))
         or any(p.casefold() in {VAULT, "_dedupmaster_quarantine"} for p in path.parts)
-        or any(overlap(path, Path(p)) for p in (*policy.exclude, *policy.protect) if not remote(p))
     ):
         raise ValueError(f"Protected, excluded or reserved directory: {path}")
 
@@ -116,6 +123,10 @@ def _stage(source: Path, backup: Path, expected: Tree, *, copied=None, before_mo
             if measure(destination) != verified:
                 raise ValueError("Destination changed while staging the source.")
     except BaseException:
+        # Another process can move the staged directory and reuse its original name.
+        # Never roll a replacement tree into the source location.
+        if fs.identity(fs.checked(backup)) != expected.identity:
+            raise ValueError(f"Cannot roll back a replaced directory: {backup}") from None
         fs.rename(backup, source)
         raise
 
