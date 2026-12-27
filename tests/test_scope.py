@@ -81,6 +81,43 @@ class CombinedReview(Sandbox):
         self.assertEqual(result["groups"][0]["kind"], "mixed")
         self.browser.assert_not_called()
 
+    def test_drive_only_scan_leaves_local_cache_untouched(self):
+        self.write("one", b"test")
+        self.write("two", b"test")
+        self.cli("scan", self.files, "--cache", "--min-size", "0")
+        path = self.state / "hashes.json"
+        before = path.read_bytes()
+        self.cli("scan", "--drive", "archive:", "--cache", "--min-size", "0")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_drive_tree_exclusions_apply_to_preview_and_rebuild(self):
+        self.write("local", b"test")
+        data = self.preview("--drive", "archive:", "--strategy", "keep-local")
+        self.cli("configure", "--exclude", "ARCHIVE:Photos", "--execute", "SAVE")
+        blocked = self.cli("one-click", self.files, "--drive", "archive:", "--strategy", "keep-local")
+        self.assertEqual(blocked["stats"]["drive"], 0)
+        self.assertEqual(blocked["plan"]["actions"], [])
+        self.commit_plan(data, error=True)
+        self.assertFalse((self.state / "sessions").exists())
+        self.command.reset_mock()
+        self.assertIn("excluded", self.cli("scan", "--drive", "archive:Photos", error=True))
+        self.command.assert_not_called()
+
+    def test_drive_exclusions_respect_case_and_boundaries(self):
+        self.write("local", b"test")
+        data = self.preview(
+            "--drive",
+            "archive:",
+            "--strategy",
+            "keep-local",
+            "--exclude",
+            "archive:Photo",
+            "--exclude",
+            "archive:photos",
+        )
+        self.assertEqual(len(data["plan"]["actions"]), 1)
+        self.assertEqual(self.cli("apply", data["file"])["approval"], data["approval"])
+
     def test_menu_can_exclude_a_whole_drive_before_scanning(self):
         with patch("builtins.input", side_effect=["7", str(self.second), ""]):
             result = self.cli("one-click", "--all-drives", "--customize", "--no-open")

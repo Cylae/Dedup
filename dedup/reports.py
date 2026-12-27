@@ -169,6 +169,7 @@ def show(data: dict, *, limit=None):
     if "plan" in data:
         rows = data["plan"]["actions"]
         print(f"\nPreview only  {_count(len(rows), 'action')}")
+        _impact(data)
         if "stats" not in data and "file_type" in data["plan"]:
             print(f"File types  {data['plan']['file_type']}")
         if any(row["action"] == "delete" for row in rows):
@@ -180,10 +181,23 @@ def show(data: dict, *, limit=None):
                 if peer != target["path"]:
                     print(f"       also  {peer}")
             print(f"       keep  {row['survivor']['path']}")
+        if "selection" in data:
+            print(f"Selected groups only  {data['selection']}")
         if "file" in data:
             print(f"\nPlan      {data['file']}\nApproval  {data['approval']}")
     for report in data.get("reports", ()):
         print(f"Report    {report}")
+
+
+def _impact(data):
+    labels = {
+        "trash": "Drive Trash (quota retained)",
+        "quarantine": "Quarantine (disk space retained)",
+        "hardlink": "Shared local data",
+        "delete": "Permanent local deletion",
+    }
+    for kind, item in data.get("impact", {}).items():
+        print(f"  {labels[kind]}  {_count(item['actions'], 'action')}  {size(item['bytes'])} logical")
 
 
 def status(data):
@@ -216,5 +230,6 @@ def status(data):
         print(f"  Data    {data['files']:,} files  {size(data['bytes'])}\n  SHA256  {data['sha256']}")
     elif "completed" in data:
         print(f"Completed  {_count(data['completed'], 'action')}")
+        _impact(data)
     if data.get("journal"):
         print(f"Journal   {data['journal']}")

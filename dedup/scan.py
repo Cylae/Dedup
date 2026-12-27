@@ -444,6 +444,8 @@ class Scanner:
                     return []
                 if meter:
                     meter.checkpoint()
+                if self.policy.excludes_drive(entry.path):
+                    continue
                 name = entry.path.partition(":")[2].rsplit("/", 1)[-1]
                 if not self._size(entry.size) or not self._accept(name):
                     continue
@@ -650,24 +652,25 @@ class Scanner:
             raise ValueError("Specify at least one local path or --drive.")
         if remote and client is None:
             raise ValueError("A Drive client is required for remote scans.")
+        if remote and self.policy.excludes_drive(remote):
+            raise ValueError("The requested Google Drive root is excluded.")
         self.policy.guard_state(self.state)
         log.info("file type=%s", self.file_type)
         log.info(
             "scan started roots=%r remote=%r jobs=%s cache=%s", roots, remote, self.jobs, self.cache
         )
         cache_file = self.state / "hashes.json"
-        cache: dict | None = {} if self.cache else None
-        if self.cache and fs.checked(cache_file, missing=True).exists():
+        cache: dict | None = {} if self.cache and roots else None
+        if cache is not None and fs.checked(cache_file, missing=True).exists():
             cache = read_json(cache_file)
             if not isinstance(cache, dict):
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
         with self._catalog(roots, client, remote) as (db, evidence), ExitStack() as stack:
             self.stats["drive"] = len(evidence)
-            remote_sizes = {e.size for e in evidence}
-            log.debug("local inventory ready remote_sizes=%d", len(remote_sizes))
+            remote_sizes = catalog.match_sizes(db, evidence)
+            log.debug("local inventory ready shared_sizes=%d", len(remote_sizes))
             pools: dict[int, ThreadPoolExecutor] = {}
-            db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in remote_sizes))
             self.stats["local"] = db.execute(
                 "SELECT count(*) FROM files WHERE size NOT IN (SELECT size FROM candidates)"
             ).fetchone()[0]
@@ -695,7 +698,7 @@ class Scanner:
                 "Only the first warnings are shown.",
                 *self.warnings[:99],
             ]
-        if self.cache:
+        if cache is not None:
             with locked(self.state):
                 publish(cache_file, encode(refreshed), replace=True)
         log.info("grouping done stats=%s", dict(self.stats))

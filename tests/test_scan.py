@@ -164,6 +164,7 @@ class Decisions(unittest.TestCase):
         conflict = replace(self.b, sha256="b" * 64)
         self.assertFalse(group_by_digest([self.a, conflict, self.cloud], "local"))
         self.assertFalse(matches(self.a, conflict))
+        self.assertFalse(matches(self.a, replace(self.b, md5="f" * 32)))
         self.assertFalse(matches(self.a, replace(self.b, sha256="")))
 
     def test_cross_source_weak_match_does_not_duplicate_a_strong_group(self):

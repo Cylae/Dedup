@@ -146,6 +146,13 @@ class Policy:
     exclude: tuple[str, ...] = ()
     exclude_ext: tuple[str, ...] = ()
 
+    @property
+    def local_exclusions(self) -> tuple[str, ...]:
+        return tuple(p for p in self.exclude if not remote(p))
+
+    def excludes_drive(self, path: str) -> bool:
+        return any(drive.within(path, root) for root in self.exclude if remote(root))
+
     def blocked_by_exclusion(self, path: Path, state: Path) -> bool:
         return path.is_relative_to(state) or local_prefix(path, self.exclude)
 
@@ -176,7 +183,7 @@ class Policy:
         return local_prefix(Path(path), self.protect)
 
     def guard_state(self, state: Path):
-        if any(overlap(state, Path(p)) for p in self.exclude):
+        if any(overlap(state, Path(p)) for p in self.local_exclusions):
             raise ValueError("State and excluded directories must be separate.")
 
     def output(self, path: Path, state: Path) -> Path:
@@ -213,7 +220,7 @@ def policy_from(data: dict, *, saved=False) -> Policy:
                 if not re.fullmatch(r"\.?[^./\\:\s]+", value):
                     raise ValueError(f"Expected a single extension: {value}")
                 value = "." + value.lower().lstrip(".")
-            elif key == "protect" and remote(value):
+            elif remote(value):
                 value = drive.normalize(value)
             else:
                 if saved and not Path(value).is_absolute():

@@ -306,6 +306,10 @@ def confirm_plan(data: dict) -> str | None:
         panel = ttk.Frame(window, padding=16)
         panel.pack(fill="both", expand=True)
         heading = "   ·   ".join(f"{count:,} {key}" for key, count in counts.items())
+        if data.get("impact"):
+            heading += (
+                "   ·   " + size(sum(item["bytes"] for item in data["impact"].values())) + " affected"
+            )
         ttk.Label(panel, text=heading, font="TkHeadingFont").pack(anchor="w")
         warnings = [EFFECTS[key] for key in counts]
         if any(r["action"] == "quarantine" and r["survivor"]["source"] == "drive" for r in rows):

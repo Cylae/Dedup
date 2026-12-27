@@ -25,7 +25,7 @@ def matches(a: Entry, b: Entry) -> bool:
     if a.size != b.size or a.key == b.key:
         return False
     if a.sha256 and b.sha256:
-        return a.sha256 == b.sha256
+        return a.sha256 == b.sha256 and not (a.md5 and b.md5 and a.md5 != b.md5)
     return "drive" in (a.source, b.source) and bool(a.md5 and a.md5 == b.md5)
 
 
@@ -47,6 +47,8 @@ def _scope(group: Group, strategy: str) -> tuple[Sequence[Entry], str]:
     """Restrict both automatic and reviewed decisions before choosing a survivor."""
     if strategy not in DRIVE_STRATEGIES:
         return group.entries, strategy
+    if group.kind == "local":
+        return (), "trash"
     local, cloud = [], []
     for entry in group.entries:
         if entry.sha256 and entry.covered:
@@ -298,8 +300,38 @@ def document(
     return data, rows
 
 
+def impact(rows: Iterable[Action]) -> dict:
+    """Count content once per target, even when it has several hardlink names."""
+    totals = {}
+    for row in rows:
+        if row.action not in totals:
+            totals[row.action] = {"actions": 0, "bytes": 0}
+        item = totals[row.action]
+        item["actions"] += 1
+        item["bytes"] += row.target.size
+    return totals
+
+
 def approval(data) -> str:
     return hashlib.sha256(encode(data)).hexdigest()
+
+
+def selection(data, digest: str) -> tuple[set[str], str]:
+    """Bind the requested group IDs to one exact plan, independent of display order."""
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"format", "plan", "groups"}
+        or data["format"] != "dedup-selection-1"
+        or data["plan"] != digest
+        or not isinstance(data["groups"], list)
+        or not data["groups"]
+        or not all(isinstance(key, str) and key for key in data["groups"])
+    ):
+        raise ValueError("Expected a nonempty selection exported from this saved plan.")
+    keys = set(data["groups"])
+    if len(keys) != len(data["groups"]):
+        raise ValueError("Repeated group in the selection.")
+    return keys, approval(dict(data, groups=sorted(keys)))
 
 
 def rebuild(
@@ -344,7 +376,9 @@ def rebuild(
     policy = combine(saved, asdict(policy_from(data["policy"], saved=True)))
     remote = drive.normalize(data["drive"]) if data["drive"] is not None else None
     client = (
-        drive.Drive(timeout, exclude=policy.exclude, progress=progress, checkers=checkers, tps=tps)
+        drive.Drive(
+            timeout, exclude=policy.local_exclusions, progress=progress, checkers=checkers, tps=tps
+        )
         if remote
         else None
     )

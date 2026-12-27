@@ -63,6 +63,9 @@ th:first-child,td:first-child {text-align:left; padding-left:0}
 th {font-weight:600; color:var(--muted)}
 .table p {margin-top:.75rem}
 #plan {margin-bottom:1rem; background:#edf9f5}
+#selection {padding:1rem 1.3rem; margin-bottom:1rem; border-left:.3rem solid var(--teal)}
+#selection p {margin-top:.4rem}
+#selection-danger {color:#963118; font-weight:650}
 #plan-approval {user-select:all}
 .plan-content {padding:0 1.35rem 1rem; overflow-wrap:anywhere; font-size:.9rem}
 .plan-content p+p {margin-top:.65rem}
@@ -236,6 +239,15 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     <button id="shortlist" aria-pressed="false"><svg aria-hidden="true"><use href="#bookmark"/></svg>Shortlist <span id="saved">0</span></button>
     <button id="reset">Reset filters</button>
   </div>
+  <section id="selection" class="panel" hidden aria-label="Filtered plan">
+    <div class="row">
+      <strong id="selection-count" role="status"></strong>
+      <button id="save-selection" class="export" disabled>Export selection</button>
+    </div>
+    <p id="selection-danger" hidden>Includes permanent local deletion. No undo.</p>
+    <p class="small muted">Includes every planned action in matching groups across all pages. To export bookmarks only, turn on Shortlist.</p>
+    <p class="small muted">Preview with <code>dedup apply PLAN --selection Dedup_Selection.json</code>. Use the new approval hash for this selection.</p>
+  </section>
   <section aria-label="Duplicate groups" class="panel" id="results">
     <div class="columns" aria-hidden="true"><span>Suggested survivor</span><span>Location</span><span>Copies</span><span>File size</span><span>Potential</span><span></span></div>
     <div id="groups"></div>
@@ -309,9 +321,18 @@ function describeScan() {
       + count(scan.plan.actionCount) + (scan.plan.actionCount === 1 ? " action" : " actions")
       + " · At scan time";
     byId("plan-files").hidden = scan.command !== "one-click";
-    byId("planned-filter").hidden = false;
+    byId("selection").hidden = false;
     byId("plan-file").textContent = visible(scan.file);
     byId("plan-approval").textContent = scan.approval;
+  }
+  if (scan.plan) {
+    byId("planned-filter").hidden = false;
+    if (!scan.file) byId("planned-filter").textContent = "In preview";
+    for (const [action,label] of Object.entries(actionLabels)) {
+      const option = node("option", label);
+      option.value = action;
+      show.append(option);
+    }
   }
   const scope = scan.scope || scan.plan;
   if (scope) {
@@ -346,14 +367,34 @@ function describeScan() {
   }
 }
 
+const actionLabels = {delete:"Permanent local deletion",trash:"Drive Trash",quarantine:"Quarantine",hardlink:"Hardlinks"};
+function selectionData() {
+  return {format:"dedup-selection-1", plan:scan.approval,
+    groups:matches.filter(filters.planned).map(g => g.id)};
+}
+
 function summarize() {
   const kinds = {local:0, mixed:0, drive:0};
   let potential = 0, files = 0, offset = 0;
+  let planned = 0, actions = 0, bytes = 0, permanent = false;
   for (const group of matches) {
     kinds[group.kind]++;
     potential += group.potential;
     files += group.entries.length;
+    if (filters.planned(group)) {
+      planned++;
+      for (const entry of group.entries) {
+        if (!Object.hasOwn(actionLabels,entry.decision)) continue;
+        actions++;
+        bytes += entry.size;
+        if (entry.decision === "delete") permanent = true;
+      }
+    }
   }
+  byId("save-selection").disabled = !actions;
+  byId("selection-count").textContent = count(planned) + (planned === 1 ? " planned group · " : " planned groups · ") +
+    count(actions) + (actions === 1 ? " action · " : " actions · ") + size(bytes) + " affected";
+  byId("selection-danger").hidden = !permanent;
   byId("potential").textContent = size(potential);
   byId("potential").title = count(potential) + " bytes";
   byId("total").textContent = count(matches.length);
@@ -375,6 +416,8 @@ function hit(entry) {
 }
 
 const filters = {
+  ...Object.fromEntries(Object.keys(actionLabels).map(action =>
+    [action, g => g.entries.some(e => e.decision === action)])),
   planned: g => g.entries[0].decision === "keep",
   protected: g => g.entries.some(e => e.protected),
   peers: g => g.entries.some(e => e.links > 1),
@@ -538,7 +581,7 @@ function page(offset) {
   current = offset;
   const total = matches.length, end = Math.min(total,current + pageSize);
   byId("groups").replaceChildren(...matches.slice(current,end).map(groupRow));
-  byId("range").textContent = total ? count(current+1) + "–" + count(end) + " of " + count(total) + " groups" : "0 groups";
+  byId("range").textContent = total ? count(current+1) + "–" + count(end) + " of " + count(total) + (total === 1 ? " group" : " groups") : "0 groups";
   byId("prev").disabled = !current;
   byId("next").disabled = end >= total;
   byId("export").disabled = !total;
@@ -567,18 +610,25 @@ function* csv(groups) {
   }
 }
 
-byId("export").onclick = () => {
-  const blob = new Blob(["\ufeff", ...csv(matches)], {type:"text/csv;charset=utf-8"});
+function download(blob, name) {
   const link = node("a");
   link.href = URL.createObjectURL(blob);
-  link.download = "Dedup_Matches.csv";
+  link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href),30000);
+}
+byId("export").onclick = () => {
+  download(new Blob(["\ufeff", ...csv(matches)], {type:"text/csv;charset=utf-8"}), "Dedup_Matches.csv");
+};
+byId("save-selection").onclick = () => {
+  const data = selectionData();
+  if (data.groups.length) download(new Blob([JSON.stringify(data)], {type:"application/json"}), "Dedup_Selection.json");
 };
 for (const input of [show,locationFilter,fileType,order]) input.onchange = filter;
 search.oninput = () => {
   clearTimeout(timer);
   byId("export").disabled = true;
+  byId("save-selection").disabled = true;
   timer = setTimeout(filter,120);
 };
 shortlist.onclick = () => {

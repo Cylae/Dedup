@@ -36,7 +36,7 @@ Each run creates a separate directory under `.dedup\reviews`. A saved preview co
 | `actions.csv` | Review the target, survivor and all affected names for every proposed action. |
 | `plan.json` | Keep this with the approval hash shown in the report. Only the separate `apply` command can carry out the plan. |
 
-These files contain private paths. Keep them on a trusted local volume. A shortlist changes only what you see and export in the browser.
+These files contain private paths. Keep them on a trusted local volume. To process a shortlist separately, choose **Keep preview only**, then [export and review selected groups](docs/report.md#apply-selected-groups).
 
 ## Troubleshoot a run
 

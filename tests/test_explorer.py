@@ -165,6 +165,16 @@ class ExplorerTests(unittest.TestCase):
         assert.equal(elements.files.textContent,"56");
         assert.equal([...csv(matches)].length,57);
         assert.equal(elements["planned-filter"].hidden,false);
+        assert.deepEqual(selectionData(),{format:"dedup-selection-1",plan:"abc",groups:["group-8"]});
+        assert.equal(elements["save-selection"].disabled,false);
+        show.value = "delete";
+        show.onchange();
+        assert.equal(elements["save-selection"].disabled,true);
+        assert.equal(selectionData().groups.length,0);
+        show.value = "quarantine";
+        show.onchange();
+        assert.equal(matches.length,1);
+        assert.equal(elements["selection-danger"].hidden,true);
         show.value = "planned";
         show.onchange();
         assert.equal(matches.length,1);

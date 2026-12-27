@@ -27,6 +27,39 @@ without a plan or approval hash.
 The report is a snapshot. Applying the full plan requires a separate
 confirmation in Dedup. Filters and bookmarks never restrict that operation.
 
+## Apply selected groups
+
+With a saved plan, you can export a smaller batch from the report. Choose
+**Keep preview only** in the launcher. The launcher's confirmation applies
+the entire original plan.
+
+1. Filter groups by action, location or filename. For bookmarks only, turn on
+   **Shortlist**. Check the planned group count and affected size.
+2. Choose **Export selection**. Each matching group includes all its planned
+   actions, even if a single filename or action matched. The download covers
+   every matching page. Groups without actions are omitted.
+3. Preview the downloaded selection against its original plan. Use the same
+   state directory as the original scan. Check each target and survivor.
+
+```powershell
+$plan = Read-Host 'Full path to plan.json'
+$selection = "$HOME\Downloads\Dedup_Selection.json"
+python -m dedup apply $plan --selection $selection
+```
+
+To proceed, use the new approval hash printed by the selection preview.
+
+```powershell
+$approval = Read-Host 'Approval hash for the selection'
+python -m dedup apply $plan --selection $selection --execute $approval
+```
+
+Dedup rebuilds the full plan before selecting actions. A changed plan requires
+a new scan. Empty, duplicate or unknown group IDs are rejected. The hash for
+the full plan and the hash for the selection are distinct. Order and pagination
+do not affect approval. Keep the download private. It contains group digests
+and the original plan fingerprint.
+
 ## Find the copies that matter
 
 Use **All file types** to choose a family. The filter uses the extension of

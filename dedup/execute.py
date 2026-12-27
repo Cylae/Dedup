@@ -63,6 +63,8 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool,
                     raise ValueError(f"Blocked or incomplete peer set: {e.path}")
                 protected = any(policy.protected(n) for n in e.peers)
             elif e.source == "drive":
+                if policy.excludes_drive(e.path):
+                    raise ValueError(f"Excluded Drive path: {e.path}")
                 protected = policy.protected(e.path, cloud=True)
             else:
                 raise ValueError("Unexpected location.")

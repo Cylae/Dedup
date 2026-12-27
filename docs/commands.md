@@ -114,13 +114,13 @@ Type selection runs before candidate matching and local content reads. It still 
 | `--include-empty` | Include zero-byte entries if the minimum permits. |
 | `--keep local\|drive\|oldest\|newest\|shortest` | Choose the survivor after giving priority to protected copies. Default `local`. Ties use older modification time, shorter path and then path order. |
 | `--protect PATH` | Protect a local file, tree, Drive file or remote folder. Repeat for more paths. Any protected hardlink name protects the file. |
-| `--exclude PATH` | Skip a local path or subtree completely. Repeat for additional mirrors and sync roots. |
+| `--exclude PATH` | Skip a local or Drive path or subtree. Drive metadata is still listed to detect ambiguous names. Repeat for additional mirrors and sync roots. |
 | `--exclude-ext EXT` | Skip the last suffix case-insensitively. Repeat as needed. `tmp` and `.TMP` are equivalent. |
 | `--allow-peers` | Allow quarantine of **all** names of a hardlinked target when every name is in scope. |
 | `--jobs auto` or `--jobs 1` through `--jobs 4` | Automatic mode uses up to eight local workers in total. Each volume uses one reader for rotational or unknown storage, two for nonrotational storage and four for NVMe. Batches under 2 KiB per file use one reader per volume. A fixed number sets the total local limit and overrides device detection. Use 1 to serialize local and Drive inventories. |
 | `--drive-checkers N` | Parallel listing requests within the recursive rclone scan, 1 to 16, default 8. |
 | `--drive-tps N` | Transaction rate limit for the recursive rclone listing, 1 to 20 per second, default 8. Lower this if the account is throttled. |
-| `--cache` | Read and refresh the digest cache in the state directory. A regular scan without this flag ignores the cache. |
+| `--cache` | Read and refresh the local digest cache in the state directory. Drive-only scans leave it untouched. A regular scan without this flag ignores the cache. |
 | `--drive REMOTE` | Add one direct Google Drive profile and optional folder. See [Drive setup](drive.md). |
 | `--timeout SECONDS` | Drive listing deadline from 1 through 86400. Default 3600. |
 
@@ -176,6 +176,8 @@ Without `--choose` or `--strategy ask`, the CLI only saves a preview and default
 Add `--review` to `plan` or `one-click` and read each numbered group. Type one number to keep that entry and select other eligible targets. Type `2 1 4` to keep entry 2 and select only entries 1 and 4. Press Enter to skip, or `q` to finish with preceding decisions. Review the final action list before authorizing it. A protection or blocked hardlink cannot be overridden through this prompt.
 
 `apply PLAN` rechecks the proposal. `apply PLAN --execute HASH` performs it. Use the complete approval hash from the original trusted preview. An unchanged JSON layout is unnecessary because the approval covers the canonical data. A stale plan needs a fresh review. Details are in the [recovery guide](recovery.md).
+
+Use [`apply PLAN --selection FILE`](report.md#apply-selected-groups) to preview groups exported from the report. Only the approval hash for that selection works with `--selection`. The `impact` field in JSON previews and results shows action counts and logical bytes by operation. Hardlink aliases count once per target.
 
 ## Save defaults
 

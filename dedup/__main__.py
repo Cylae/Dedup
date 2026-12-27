@@ -47,7 +47,10 @@ def _options(parser, *, quick=False):
     parser.add_argument("--keep", choices=POLICIES, help="Survivor preference after protection")
     parser.add_argument("--protect", action="append", metavar="PATH", help="Protect a tree (repeatable)")
     parser.add_argument(
-        "--exclude", action="append", metavar="PATH", help="Skip a local tree (repeatable)"
+        "--exclude",
+        action="append",
+        metavar="PATH",
+        help="Skip a local or Google Drive tree (repeatable)",
     )
     parser.add_argument(
         "--exclude-ext", action="append", metavar="EXT", help="Skip a suffix (repeatable)"
@@ -202,6 +205,11 @@ def parser():
     apply = command("apply", "Rebuild and verify a saved plan. Preview unless the approval is supplied")
     apply.add_argument("file", help="File previously written by plan --save")
     apply.add_argument("--execute", metavar="APPROVAL", help="Approval hash from the reviewed plan")
+    apply.add_argument(
+        "--selection",
+        metavar="JSON",
+        help="Limit apply to whole groups exported from this plan's HTML report",
+    )
     _workers(apply)
     options.add_display(apply, details=True)
     command("sessions", "List local recovery journals")
@@ -256,7 +264,7 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
         if args.choose:
 
             def profiles():
-                return drive.Drive(min(args.timeout, 5), exclude=policy.exclude).profiles()
+                return drive.Drive(min(args.timeout, 5), exclude=policy.local_exclusions).profiles()
 
             choice = picker.choose_scope(roots, profiles, args.file_type, policy.keep)
             if choice is None:
@@ -335,7 +343,7 @@ def _scan(args, state, saved):
         client = (
             drive.Drive(
                 args.timeout,
-                exclude=policy.exclude,
+                exclude=policy.local_exclusions,
                 progress=meter,
                 checkers=args.drive_checkers,
                 tps=args.drive_tps,
@@ -387,7 +395,7 @@ def _scan(args, state, saved):
             )
         with progress.display(args) as meter:
             log.info("building plan strategy=%s groups=%d", strategy, len(scan.groups))
-            doc, _ = plan.document(
+            doc, planned = plan.document(
                 state,
                 roots,
                 remote,
@@ -400,6 +408,8 @@ def _scan(args, state, saved):
                 file_type=args.file_type,
                 progress=meter,
             )
+            data["impact"] = plan.impact(planned)
+            del planned
             data["plan"] = doc
             log.info("plan actions=%d", len(doc["actions"]))
             if save:
@@ -465,6 +475,9 @@ def dispatch(args, stack):
     if cmd == "apply":
         data = read_json(fs.checked(args.file))
         digest = plan.approval(data)
+        selected = None
+        if getattr(args, "selection", None) is not None:
+            selected, digest = plan.selection(read_json(fs.checked(args.selection)), digest)
         if live and args.execute != digest:
             raise ValueError("Approval does not match this plan.")
     if cmd == "drivefs" and live and args.root is not None:
@@ -502,11 +515,22 @@ def dispatch(args, stack):
                     checkers=args.drive_checkers,
                     tps=args.drive_tps,
                 )
-                if not live:
-                    return {"file": args.file, "plan": data, "approval": digest}
-                return execute.apply(
-                    rows, state, policy, client, allow_peers=data["allow_peers"], progress=meter
-                )
+                if selected is not None:
+                    rows = [row for row in rows if row.group in selected]
+                    if {row.group for row in rows} != selected:
+                        raise ValueError("Selection includes a group with no planned action.")
+                if live:
+                    result = execute.apply(
+                        rows, state, policy, client, allow_peers=data["allow_peers"], progress=meter
+                    )
+                else:
+                    if selected is not None:
+                        data = dict(data, actions=[r for r in data["actions"] if r["group"] in selected])
+                    result = {"file": args.file, "plan": data, "approval": digest}
+                result["impact"] = plan.impact(rows)
+                if selected is not None:
+                    result["selection"] = args.selection
+                return result
         if cmd == "sessions":
             directory = fs.checked(state / "sessions", missing=True)
             return {"journals": sorted(map(str, directory.glob("*.jsonl")), reverse=True)}

@@ -10,12 +10,23 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dedup import catalog, media
+from dedup.model import Entry
 from dedup.scan import Scanner
 from dedup.storage import Policy
 from tests.support import Sandbox
 
 
 class Scale(Sandbox):
+    def test_drive_singletons_are_pruned_after_local_size_lookup(self):
+        for local in ([], [(1, "a"), (4, "b"), (4, "c")]):
+            cloud = [Entry(str(i), i, 0, str(i), source="drive") for i in (1, 2, 3, 3, 5)]
+            with catalog.inventory(local, self.state) as db:
+                sizes = catalog.match_sizes(db, cloud)
+                self.assertEqual(sizes, {1} if local else set())
+                self.assertEqual([e.size for e in cloud], [1, 3, 3] if local else [3, 3])
+                candidates = {row[0] for row in db.execute("SELECT size FROM candidates")}
+                self.assertEqual(candidates, {1, 4} if local else set())
+
     def test_matching_samples_cross_batches_but_different_centers_stay_separate(self):
         edge = bytes(65536)
         for i in range(257):

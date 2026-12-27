@@ -23,6 +23,51 @@ class Execution(Sandbox):
         scan = Scanner(self.state, self.policy).run([self.files])
         return plan.actions(scan.groups, "quarantine")
 
+    def test_exported_selection_has_a_separate_approval_and_only_moves_matching_groups(self):
+        self.write("longer1", b"other pair")
+        self.write("longer2", b"other pair")
+        plan_data = self.preview()
+        first, second = plan_data["plan"]["actions"]
+        selection = self.root / "selection.json"
+        request = {
+            "format": "dedup-selection-1",
+            "plan": plan_data["approval"],
+            "groups": [first["group"]],
+        }
+        selection.write_bytes(encode(request))
+        args = ("apply", plan_data["file"], "--selection", selection)
+        subset = self.cli(*args)
+        self.assertEqual(subset["plan"]["actions"], [first])
+        self.assertEqual(
+            subset["impact"], {"quarantine": {"actions": 1, "bytes": first["target"]["size"]}}
+        )
+        self.assertNotEqual(subset["approval"], plan_data["approval"])
+        self.cli(*args, "--execute", plan_data["approval"], error=True)
+        self.cli("apply", plan_data["file"], "--execute", subset["approval"], error=True)
+        selection.write_bytes(encode(dict(request, groups=[second["group"]])))
+        self.cli(*args, "--execute", subset["approval"], error=True)
+        selection.write_bytes(encode(request))
+        applied = self.cli(*args, "--execute", subset["approval"])
+        self.assertEqual(applied["completed"], 1)
+        self.assertEqual(applied["impact"], subset["impact"])
+        self.assertFalse(Path(first["target"]["path"]).exists())
+        self.assertTrue(Path(second["target"]["path"]).exists())
+
+    def test_invalid_selection_fails_closed(self):
+        data = self.preview()
+        key = data["plan"]["actions"][0]["group"]
+        selection = self.root / "selection.json"
+        for groups in ([], [key, key], [key, "unknown"], [{}], "any"):
+            selection.write_bytes(
+                encode({"format": "dedup-selection-1", "plan": data["approval"], "groups": groups})
+            )
+            self.cli("apply", data["file"], "--selection", selection, error=True)
+        with self.assertRaises(ValueError):
+            plan.selection(
+                {"format": "dedup-selection-1", "plan": "other", "groups": [key]}, data["approval"]
+            )
+        self.assertFalse((self.state / "sessions").exists())
+
     def test_batch_conflict_prevents_any_mutation(self):
         self.write("another")
         first, second = self.rows()

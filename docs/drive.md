@@ -50,6 +50,11 @@ local paths to the same command. Protect a whole remote tree with
 `--protect 'gdrive:Photos/Originals'`. Folder and file names are case sensitive.
 Protection also matches alternate capitalizations of the profile name.
 
+Use `--exclude 'gdrive:Photos/Private'` to leave a Drive folder out of
+matching, reports and actions. Its metadata is still listed to detect duplicate
+names and IDs. Trace logs can contain those paths. An excluded root stops the
+scan before listing. Saved exclusions apply during plan verification too.
+
 The scanner checks the backend with [listremotes](https://rclone.org/commands/rclone_listremotes/)
 and uses [lsjson](https://rclone.org/commands/rclone_lsjson/) to read server
 metadata without fetching file contents. It skips Google Docs, shortcuts,

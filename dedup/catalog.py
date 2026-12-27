@@ -61,6 +61,25 @@ def inventory(paths, state: Path):
         yield db
 
 
+def match_sizes(db, evidence: list[Entry]) -> set[int]:
+    """Discard Drive singletons only if there is no local file of that size."""
+    if not evidence:
+        return set()
+    counts = Counter(entry.size for entry in evidence)
+    shared = set()
+    if db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
+        # Probe the leading column of the local primary key. Avoid growing the
+        # candidates table with potentially millions of Drive-only sizes.
+        shared = {
+            size
+            for size in counts
+            if db.execute("SELECT 1 FROM files WHERE size=? LIMIT 1", (size,)).fetchone()
+        }
+        db.executemany("INSERT OR IGNORE INTO candidates VALUES (?)", ((s,) for s in shared))
+    evidence[:] = [e for e in evidence if counts[e.size] > 1 or e.size in shared]
+    return shared
+
+
 def store(db, table, entry, token):
     # Entry is immutable. Avoid recursively copying every field before encoding.
     body = {name: getattr(entry, name) for name in _ENTRY_FIELDS}
