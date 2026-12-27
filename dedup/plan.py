@@ -49,7 +49,8 @@ def _scope(group: Group, strategy: str) -> tuple[Sequence[Entry], str]:
         return group.entries, strategy
     if group.kind == "local":
         return (), "trash"
-    local, cloud = [], []
+    local: list[Entry] = []
+    cloud: list[Entry] = []
     for entry in group.entries:
         if entry.sha256 and entry.covered:
             (cloud if entry.source == "drive" else local).append(entry)

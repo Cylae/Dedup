@@ -198,6 +198,17 @@ class Policy:
         return path
 
 
+def check_quarantine(source: Path, state: Path, policy: Policy):
+    vault = fs.checked(source.parent / VAULT, missing=True)
+    if (
+        overlap(vault, state)
+        or policy.protected(str(vault))
+        or policy.blocked_by_exclusion(vault, state)
+        or (vault.exists() and not vault.is_dir())
+    ):
+        raise ValueError(f"Unavailable quarantine directory: {vault}")
+
+
 def policy_from(data: dict, *, saved=False) -> Policy:
     if not isinstance(data, dict) or set(data) != set(asdict(Policy())):
         raise ValueError(

@@ -7,15 +7,15 @@ from pathlib import Path
 from . import filesystem as fs
 from .journal import DIRECTORY, LOCAL, Journal, read, staged
 from .storage import VAULT, Policy, mkdir, reserved
-from .trees import _stage, measure
+from .trees import _stage, guard_tree, measure
 
 
 @contextmanager
-def _evidence(path: Path, row: dict, movable: bool):
+def _evidence(path: Path, row: dict, movable: bool, policy: Policy):
     if fs.identity(path) != row["identity"]:
         raise ValueError("Staged identity differs from the journal.")
     if row["action"] in DIRECTORY:
-        tree = measure(path)
+        tree = measure(path, exclude_ext=policy.exclude_ext if row["action"] == "migrate" else ())
         if (tree.digest, tree.size, tree.identity) != (row["digest"], row["size"], row["identity"]):
             raise ValueError("Staged directory differs from the journal.")
         yield tree
@@ -55,13 +55,17 @@ def _inspect(row: dict, state: Path, policy: Policy, alternate, journal):
             raise ValueError("Reserved or excluded recovery path.")
         if alternate is not None and (row["action"] in DIRECTORY or policy.protected(str(destination))):
             raise ValueError("An alternate path must be an unprotected file location.")
+        if row["action"] in DIRECTORY:
+            guard_tree(destination, state, policy, cache=row["action"] == "drivefs")
+        elif destination.suffix.lower() in policy.exclude_ext:
+            raise ValueError("Excluded recovery extension.")
         if not backup.exists():
             return {**result, "status": "unavailable"}
         if destination.exists():
             return {**result, "status": "collision"}
         if backup.stat().st_dev != next(p for p in destination.parents if p.exists()).stat().st_dev:
             raise ValueError("Recovery needs a destination on the same volume.")
-        with _evidence(backup, row, journal is not None) as tree:
+        with _evidence(backup, row, journal is not None, policy) as tree:
             result["status"] = "ready"
             if journal:
                 with journal.operation(

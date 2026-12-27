@@ -19,6 +19,11 @@ Logical byte totals estimate duplicate content. Actual disk use depends on reten
 
 ## Inspect an interrupted batch
 
+Before applying a plan, Dedup checks each selected local staging directory
+for policy conflicts and existing non-directory occupants. The read-only
+`apply PLAN` preview runs the same checks. Free space, permissions and files
+can change during execution. This check cannot guarantee an atomic batch.
+
 The executor flushes an intent to a new journal before each change. After success it flushes a matching completion record. A failure can leave completed actions and a final intent whose outcome is uncertain. Use the journal named in the error. Keep the same `--state` directory if you chose a custom one.
 
 ```powershell
@@ -66,6 +71,12 @@ python -m dedup migrate D:\Photos E:\Photos --execute MIGRATE
 ```
 
 Choose a new, non-overlapping destination with at least the source size plus 100 MiB free. Keep state outside both trees. Dedup rejects protected or excluded paths, nonempty recovery storage, hardlinked files, junctions, symbolic links and named streams. An empty quarantine folder left by a previous restore is skipped.
+
+A saved extension exclusion stops the entire migration if a matching file
+is found. Restore checks the current exclusions on file destinations and
+inside migrated trees. It also checks for protected or excluded descendants
+of a directory destination before moving the tree. The DriveFS cache is
+handled as a unit and uses directory protections rather than extension filters.
 
 Every file is copied into a newly created path. Dedup compares names, file lengths, SHA-256 digests and empty directories, then rechecks the source before and after staging it. A copy failure can leave a partial destination. Preserve the source and inspect that destination before retrying. The copy preserves file times where supported. It does not duplicate Windows security descriptors or guarantee identical filesystem metadata. Choose destination permissions carefully.
 

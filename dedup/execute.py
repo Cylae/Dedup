@@ -10,7 +10,7 @@ from .journal import Journal, staged
 from .model import Action, Entry
 from .plan import matches
 from .scan import assert_current, hashes
-from .storage import Policy, mkdir
+from .storage import Policy, check_quarantine, mkdir
 
 
 def _check_names(path: Path, expected: set[Path]):
@@ -44,10 +44,12 @@ def _verified(entry: Entry, client, expected: set[Path], *, target: Path | None 
         yield
 
 
-def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool, progress=None):
+def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool, client, progress=None):
     targets = {r.target.key for r in rows}
     if len(targets) != len(rows) or targets.intersection(r.survivor.key for r in rows):
         raise ValueError("Repeated target or a survivor is also a target.")
+    checked_parents: set[Path] = set()
+    checked_owners: set[Entry] = set()
     capacity: Counter[tuple[str, str]] = Counter()
     for row in progress.track("Validating", rows, "actions") if progress else rows:
         a, b = row.survivor, row.target
@@ -70,6 +72,12 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool,
                 raise ValueError("Unexpected location.")
             if protected and (e == b or row.action == "hardlink"):
                 raise ValueError(f"Protected file: {e.path}")
+        if b.source == "local":
+            for name in b.peers:
+                target = Path(name)
+                if target.parent not in checked_parents:
+                    check_quarantine(target, state, policy)
+                    checked_parents.add(target.parent)
         if row.action == "hardlink":
             capacity[a.key] += 1
             if (
@@ -95,6 +103,9 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool,
                 raise ValueError(
                     "Deletion requires a verified Drive copy and a plain single-link local file."
                 )
+            if a not in checked_owners:
+                client.verify(a, owned=True)
+                checked_owners.add(a)
         elif row.action != "quarantine" or b.source != "local" or (b.links > 1 and not allow_peers):
             raise ValueError("Invalid operation or missing peer authorization.")
 
@@ -121,7 +132,7 @@ def _swap(a: Entry, b: Entry, path: Path, backup: Path, names: set[Path]):
 
 
 def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peers: bool, progress=None):
-    validate(rows, policy, state, allow_peers, progress)
+    validate(rows, policy, state, allow_peers, client, progress)
     if not rows:
         return {"completed": 0, "journal": None}
     if progress:
@@ -137,7 +148,10 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
             reusable = os.name == "nt" and a.source == "local"
             if held != a:
                 lease.close()
-                lease.enter_context(_verified(a, client, names))
+                # Permanent deletion already checked ownership in preflight.
+                # The last check follows target hashing, immediately before staging.
+                if row.action != "delete":
+                    lease.enter_context(_verified(a, client, names))
                 held = a if reusable else None
             else:
                 path = Path(a.path)

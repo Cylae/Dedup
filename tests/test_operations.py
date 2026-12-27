@@ -68,6 +68,16 @@ class Execution(Sandbox):
             )
         self.assertFalse((self.state / "sessions").exists())
 
+    def test_late_unusable_vault_blocks_entire_batch_before_journal(self):
+        other = self.write("sub/other")
+        data = self.preview("--protect", self.a)
+        self.assertEqual(len(data["plan"]["actions"]), 2)
+        (other.parent / ".dedup-quarantine").write_bytes(b"occupied")
+        self.commit_plan(data, error=True)
+        self.assertTrue(self.b.exists() and other.exists())
+        self.assertFalse((self.state / "sessions").exists())
+        self.cli("apply", data["file"], error=True)
+
     def test_batch_conflict_prevents_any_mutation(self):
         self.write("another")
         first, second = self.rows()
@@ -267,6 +277,15 @@ class Recovery(Sandbox):
         self.assertEqual(alternate.read_bytes(), b"duplicate")
         self.assertEqual(self.cli("restore", self.log)["items"][0]["status"], "unavailable")
 
+    def test_restore_to_excluded_extension_refuses_to_move_staged_data(self):
+        self.cli("configure", "--exclude-ext", "tmp", "--execute", "SAVE")
+        dest = self.root / "other.TMP"
+        args = ("restore", self.log, "--to", dest, "--id", self.row["id"])
+        self.assertEqual(self.cli(*args)["items"][0]["status"], "rejected")
+        self.cli(*args, "--execute", "RESTORE", error=True)
+        self.assertFalse(dest.exists())
+        self.assertTrue(self.backup.exists())
+
     def test_tampered_entry_never_moves(self):
         self.backup.write_bytes(b"DIFFERENT")
         result = self.cli("restore", self.log)
@@ -298,6 +317,21 @@ class Directories(Sandbox):
         self.cli("restore", result["journal"], "--execute", "RESTORE")
         self.assertTrue(self.source.exists())
         self.assertFalse((self.dest / "nested/child").samefile(self.source))
+
+    def test_directory_restore_rechecks_new_descendant_exclusion(self):
+        result = self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE")
+        self.cli("configure", "--exclude", self.source, "--execute", "SAVE")
+        preview = self.cli("restore", result["journal"])
+        self.assertEqual(preview["items"][0]["status"], "rejected")
+        self.cli("restore", result["journal"], "--execute", "RESTORE")
+        self.assertFalse(self.files.exists())
+
+    def test_migration_does_not_move_excluded_extensions(self):
+        hidden = self.write("nested/private.tmp", b"private")
+        self.cli("configure", "--exclude-ext", "tmp", "--execute", "SAVE")
+        self.cli("migrate", self.files, self.dest, "--execute", "MIGRATE", error=True)
+        self.assertFalse(self.dest.exists())
+        self.assertTrue(hidden.exists())
 
     def test_verification_failure_leaves_source(self):
         copy = trees.shutil.copystat

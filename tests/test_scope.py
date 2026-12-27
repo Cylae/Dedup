@@ -1,6 +1,7 @@
 """One-click with temporary local roots and an offline Google Drive subprocess."""
 
 import gc
+import hashlib
 import io
 import json
 import os
@@ -225,6 +226,45 @@ class CombinedReview(Sandbox):
         self.assertFalse(local.exists())
         self.assertTrue(unrelated.exists())
         self.assertEqual(self.cli("restore", result["journal"])["items"], [])
+
+    def test_free_local_checks_every_owner_before_deleting_any_file(self):
+        files = [self.write("first", b"large"), self.write("second", b"tiny")]
+        cloud = [
+            Entry(
+                "archive:" + p.name,
+                p.stat().st_size,
+                1,
+                p.name,
+                source="drive",
+                sha256=hashlib.sha256(p.read_bytes()).hexdigest(),
+            )
+            for p in files
+        ]
+
+        def verify(entry, *, owned=False):
+            if owned and entry.identity == "second":
+                raise ValueError("ownership lost")
+
+        with (
+            patch.object(drive.Drive, "inventory", return_value=cloud),
+            patch.object(drive.Drive, "verify", side_effect=verify),
+        ):
+            data = self.preview("--strategy", "free-local", "--drive", "archive:")
+            self.assertEqual(len(data["plan"]["actions"]), 2)
+            self.assertIn("ownership lost", self.commit_plan(data, error=True))
+            self.assertTrue(all(p.exists() for p in files))
+            self.assertFalse((self.state / "sessions").exists())
+            self.cli("apply", data["file"], error=True)
+
+    def test_owner_lost_after_preflight_still_blocks_deletion(self):
+        local = self.write("original", b"test")
+        data = self.preview("--strategy", "free-local", "--drive", "archive:")
+        with patch.object(
+            drive.Drive, "verify", side_effect=[None, ValueError("owner changed")]
+        ) as verify:
+            self.assertIn("owner changed", self.commit_plan(data, error=True))
+        self.assertEqual([call.kwargs for call in verify.call_args_list], [{"owned": True}] * 2)
+        self.assertEqual(local.read_bytes(), b"test")
 
     def test_shared_remote_cannot_authorize_local_deletion(self):
         local = self.write("original", b"test")

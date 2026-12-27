@@ -524,6 +524,7 @@ def dispatch(args, stack):
                         rows, state, policy, client, allow_peers=data["allow_peers"], progress=meter
                     )
                 else:
+                    execute.validate(rows, policy, state, data["allow_peers"], client, meter)
                     if selected is not None:
                         data = dict(data, actions=[r for r in data["actions"] if r["group"] in selected])
                     result = {"file": args.file, "plan": data, "approval": digest}

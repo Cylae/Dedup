@@ -29,7 +29,7 @@ python -B -I dist/dedup.pyz --version
 
 The suite uses the standard library. If Node.js is available, a small in-memory DOM fixture runs the explorer's embedded script and checks filtering, pagination, shortlist behavior and CSV output. Without Node that check is skipped. Ruff is optional for local development.
 
-Windows CI runs Python 3.12, 3.13 and 3.14. Run `tests.test_controls` separately to check active-time estimates, console resizing, keyboard shutdown, Drive cancellation and stopping a live batch between actions. Add checkpoints before the next safe unit of work. Avoid pausing or cancelling between a journal intent and the matching file operation.
+Windows CI runs Python 3.12 through 3.15. The 3.13 job also checks Ruff 0.17.0, mypy 2.4.0 and the installed HTML resource. Run `tests.test_controls` separately to check active-time estimates, console resizing, keyboard shutdown, Drive cancellation and stopping a live batch between actions. Add checkpoints before the next safe unit of work. Avoid pausing or cancelling between a journal intent and the matching file operation.
 
 ```powershell
 ruff check --no-cache
@@ -38,6 +38,15 @@ mypy --cache-dir .work/mypy --check-untyped-defs dedup
 ```
 
 The build script normalizes line endings and archive metadata, checks the Python sources and includes the offline HTML resource. It publishes only inside the checkout. The build tests compare two archive byte streams, verify the member list and run an isolated copy with a working directory separate from the sources. The generated archive is ignored by Git.
+
+For branch coverage, install Coverage.py in a development environment and run
+the following commands from the checkout. The report covers the Python
+process running the suite. Some tests exercise subprocesses or JavaScript.
+
+```powershell
+python -B -m coverage run --branch --source=dedup -m unittest discover
+python -B -m coverage report
+```
 
 ## Run the scale benchmark
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import filesystem as fs
 from .journal import Journal, staged
-from .storage import VAULT, Policy, encode, mkdir, overlap, remote, reserved
+from .storage import VAULT, Policy, check_quarantine, encode, mkdir, overlap, remote, reserved
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,7 @@ class Tree:
     size: int
 
 
-def _guard(path: Path, state: Path, policy: Policy, *, cache=False):
+def guard_tree(path: Path, state: Path, policy: Policy, *, cache=False):
     if (
         not path.name
         or overlap(path, state)
@@ -28,17 +28,6 @@ def _guard(path: Path, state: Path, policy: Policy, *, cache=False):
         or any(overlap(path, Path(p)) for p in (*policy.exclude, *policy.protect) if not remote(p))
     ):
         raise ValueError(f"Protected, excluded or reserved directory: {path}")
-
-
-def _check_quarantine(source: Path, state: Path, policy: Policy):
-    vault = fs.checked(source.parent / VAULT, missing=True)
-    if (
-        overlap(vault, state)
-        or policy.protected(str(vault))
-        or policy.blocked_by_exclusion(vault, state)
-        or (vault.exists() and not vault.is_dir())
-    ):
-        raise ValueError(f"Unavailable quarantine directory: {vault}")
 
 
 def _walk(root: Path):
@@ -64,7 +53,9 @@ def _walk(root: Path):
                 yield path
 
 
-def measure(root: Path, *, copy_to: Path | None = None, progress=None) -> Tree:
+def measure(
+    root: Path, *, copy_to: Path | None = None, progress=None, exclude_ext: tuple[str, ...] = ()
+) -> Tree:
     """Fingerprint every name, type and file body, including zero-length files and empty folders."""
     key = fs.identity(root)
     digest = hashlib.sha256()
@@ -72,6 +63,8 @@ def measure(root: Path, *, copy_to: Path | None = None, progress=None) -> Tree:
     for path in _walk(root):
         if progress:
             progress.checkpoint()
+        if exclude_ext and path.suffix.lower() in exclude_ext and path.is_file():
+            raise ValueError(f"Excluded file inside directory: {path}")
         relative = path.relative_to(root)
         current = copy_to / relative if copy_to else None
         if path.is_dir():
@@ -133,13 +126,13 @@ def migrate(
     source = fs.checked(source)
     destination = fs.checked(destination, missing=True)
     for path in (source, destination):
-        _guard(path, state, policy)
+        guard_tree(path, state, policy)
     if not source.is_dir() or destination.exists() or overlap(source, destination):
         raise ValueError("Choose a source directory and an entirely new, separate destination.")
-    _check_quarantine(source, state, policy)
+    check_quarantine(source, state, policy)
     if progress:
         progress.start("Inspecting")
-    tree = measure(source, progress=progress)
+    tree = measure(source, progress=progress, exclude_ext=policy.exclude_ext)
     if progress:
         progress.finish()
     parent = next(p for p in destination.parents if p.exists())
@@ -168,7 +161,9 @@ def migrate(
                 destination_key = fs.identity(destination)
                 if progress:
                     progress.start("Copying", {"": tree.files})
-                copied = measure(source, copy_to=destination, progress=progress)
+                copied = measure(
+                    source, copy_to=destination, progress=progress, exclude_ext=policy.exclude_ext
+                )
                 if copied != tree:
                     raise ValueError("Source changed while copying.")
                 if progress:
@@ -197,9 +192,9 @@ def drive_caches(root, state: Path, policy: Policy, *, execute=False, progress=N
     paths = drivefs.discover() if root is None else drivefs.caches(fs.checked(root))
     result: dict = {"dry_run": not execute, "caches": [], "journal": None}
     for path in progress.track("Inspecting", paths, "caches") if progress else paths:
-        _guard(path, state, policy, cache=True)
+        guard_tree(path, state, policy, cache=True)
         if execute:
-            _check_quarantine(path, state, policy)
+            check_quarantine(path, state, policy)
         count = size = 0
         for item in _walk(path):
             if progress:

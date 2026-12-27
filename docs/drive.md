@@ -34,9 +34,12 @@ that do not count toward your personal quota.
 `keep-drive` stages local files for recovery. **`free-local` permanently deletes
 them**, including the last local copy if eligible. It skips files with multiple
 links or additional streams and requests an owner-only Drive listing before
-removal. A shared file may appear in a preview and stop application if ownership
-cannot be established. Verify access and independent backups first. The live
-check cannot prevent a later deletion or loss of account access.
+removal. A shared file may appear in the initial scan. Both `apply` preview and
+execution verify ownership of each distinct Drive survivor in the selected
+deletion batch before any local removal. A second check follows each local
+target hash. A later change may still interrupt a running batch. Verify
+access and independent backups first. The live check cannot prevent a later
+deletion or loss of account access.
 
 ## Preview a folder
 
