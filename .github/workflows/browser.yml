@@ -1,0 +1,27 @@
+name: Browser and portable launcher
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  edge:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install browser test dependency
+        run: python -m pip install playwright==1.66.1
+      - name: Build portable app
+        run: python -B scripts/build.py
+      - name: Exercise selection, quarantine and recovery in Edge
+        run: python -B scripts/check_browser.py

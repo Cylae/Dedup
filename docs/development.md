@@ -48,6 +48,28 @@ python -B -m coverage run --branch --source=dedup -m unittest discover
 python -B -m coverage report
 ```
 
+## GitHub Actions
+
+[Verify Dedup](../.github/workflows/verify.yml) runs on pushes, pull requests
+and manual dispatch. The [browser workflow](../.github/workflows/browser.yml)
+is reusable and can also run independently. It uses Edge on Windows with
+disposable files, launches the portable bundle outside the source package,
+exports a selection, verifies the narrow and wide layouts, quarantines one
+copy and restores it. Run the same check locally with Edge installed.
+
+```powershell
+python -m pip install playwright==1.66.1
+python -B scripts/build.py
+python -B scripts/check_browser.py
+```
+
+After the browser and Windows jobs pass, pushes to main and manual runs of
+Verify Dedup upload the launcher, zipapp, wheel and SHA-256 manifest for
+30 days. Run the workflow manually to rebuild an expired download. Compare
+`Get-FileHash .\dedup.pyz -Algorithm SHA256` with `SHA256SUMS.txt` after
+extraction. The manifest checks file integrity within the download. The
+workflow has read-only repository permissions and creates no public release.
+
 ## Run the scale benchmark
 
 On a writable NTFS checkout, run the following command with several GiB of free space. The script creates up to 1,001,000 sparse files under `.work/`. Allow time for both creation and deletion. Avoid running other scans of the checkout while these files exist.

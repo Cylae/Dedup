@@ -1,5 +1,11 @@
 # Dedup
 
+[![Verify Dedup](https://github.com/Cylae/Dedup/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/Cylae/Dedup/actions/workflows/verify.yml)
+
+## Download for Windows
+
+Open the [latest successful main builds](https://github.com/Cylae/Dedup/actions/workflows/verify.yml?query=branch%3Amain+is%3Asuccess), choose a run and download **Dedup-Windows** under **Artifacts**. Sign in to GitHub if prompted. Extract the ZIP and keep `One-Click.cmd` next to `dedup.pyz`. Install Python 3.12 or later with Tk on PATH, then double-click the launcher. The wheel is optional. [Google Drive setup](docs/drive.md) requires rclone.
+
 Find identical files across local folders and Google Drive. Review a proposed survivor for each group, compare cleanup strategies and recover quarantined files from a journal.
 
 **Windows 10 or 11 · Python 3.12+ · No third-party Python packages required**
