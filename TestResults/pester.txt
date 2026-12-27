@@ -1,0 +1,165 @@
+Pester v5.9.2
+
+Starting discovery in 6 files.
+Discovery found 123 tests in 987ms.
+Running tests.
+
+Running tests from 'C:\Users\alexandre.calais\Documents\GitHub\Dedup\tests\Actions.Tests.ps1'
+Describing Guarded duplicate actions on NTFS
+  [+] keeps an unrequested preflight entirely in memory and rejects a missing live token before export 4.83s (4.75s|79ms)
+  [+] preserves saved protections with additional CLI roots even for a scan created before the configuration 1.81s (1.8s|8ms)
+  [+] aborts on a locked survivor with no mutation 1.65s (1.64s|8ms)
+  [+] aborts on a locked target with no mutation 1.2s (1.2s|6ms)
+  [+] moves a complete peer set only by opt-in and restores both names to the same inode 2.4s (2.39s|7ms)
+  [+] refuses a stale scan whose proposed survivor would be replaced by the batch snapshot 1.35s (1.34s|4ms)
+  [+] requires OVERRIDE in live review and rejects tampered quarantine bytes during undo 3.33s (3.32s|5ms)
+  [+] writes dry-run preflight without changing targets, scan flags or operational state 884ms (881ms|2ms)
+  [+] rejects a last-survivor plan even with an explicit execution token 897ms (892ms|4ms)
+  [+] honors WhatIf without requiring a token or writing a preflight file 762ms (758ms|3ms)
+  [+] uses the current protected path list when planning from an existing scan 739ms (737ms|2ms)
+  [+] plans zero-byte duplicates only when IncludeEmpty is set 1.45s (1.45s|3ms)
+  [+] provides the recovery journal when a live batch partially commits 2.78s (2.78s|2ms)
+  [+] refuses a second hardlink peer added after the PowerShell preflight 729ms (727ms|1ms)
+  [+] aborts after survivor digest drift even when byte count and mtime are unchanged 1.55s (1.55s|2ms)
+  [+] aborts after target digest drift even when byte count and mtime are unchanged 2.1s (2.1s|2ms)
+  [+] hardlinks multiple independent targets while retaining correct canonical peer evidence 1.19s (1.18s|2ms)
+  [+] indexes, hashes, quarantines and restores a path longer than 265 characters 1.83s (1.82s|2ms)
+  [+] falls back to quarantine at a configured Recycle Bin byte threshold 2.51s (2.5s|1ms)
+  [+] restores committed and crash-interrupted entries without overwriting a collision 2.43s (2.43s|1ms)
+  [+] restores one staged file to an alternate path without touching its occupied original 4.39s (4.39s|1ms)
+  [+] recovers an interrupted hardlink swap from its verified sibling backup to its original path 490ms (487ms|2ms)
+  [+] recovers an interrupted hardlink swap from its verified sibling backup to an alternate path 450ms (449ms|1ms)
+
+Describing Verified migration and rollback
+  [+] does not copy into a destination created by another writer during preflight 1.1s (1.09s|2ms)
+  [+] honors WhatIf and refuses a destination inside a protected tree 651ms (650ms|1ms)
+  [+] runs Robocopy, ignores a junction, verifies all files and restores the source tree 1.18s (1.18s|2ms)
+  [+] detects one byte of corruption introduced after real Robocopy and leaves the source in place 636ms (634ms|1ms)
+
+Running tests from 'C:\Users\alexandre.calais\Documents\GitHub\Dedup\tests\AuditAndReview.Tests.ps1'
+Describing Read-only storage audit
+  [+] exports readable report files without writing application state 7.09s (7.09s|4ms)
+  [+] refuses a saved cloud report destination even when the caller provides different exclusions 197ms (197ms|0ms)
+  [+] reports partition gaps without double-counting overlaps and distinguishes a RAW disk 24ms (23ms|0ms)
+  [+] retains SMART bridge type, ATA sector counts, NVMe counters and nonzero exit information 84ms (84ms|0ms)
+What if: Performing the operation "Export text and JSON storage audit reports" on target "C:\Users\alexandre.calais\AppData\Local\Temp\8517a0a7-fdcd-4608-bf9f-18307997cfcc\preview-reports".
+  [+] returns the storage snapshot without creating reports when the launcher uses WhatIf 7.06s (7.06s|1ms)
+  [+] measures long-path account caches while skipping directory junctions 1.15s (1.15s|0ms)
+  [+] uses the effective DriveFS override and inspects only its account content_cache 312ms (307ms|5ms)
+  [+] fails closed when the effective DriveFS setting is unreadable 405ms (405ms|0ms)
+  [+] keeps configured cache protections and never contacts the client on a blocked purge 217ms (217ms|0ms)
+  [+] captures separated process streams and applies the audit deadline 1.34s (1.34s|0ms)
+
+Describing Interactive hardlink-aware planning
+  [+] rejects removal of every active inode 13ms (10ms|3ms)
+  [+] deduplicates explicit target indices and retains an active survivor 7ms (7ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\Documents\GitHub\Dedup\tests\Core.Native.Tests.ps1'
+Describing Native NTFS file operations
+  [+] replaces a hidden read-only system duplicate and verifies both NTFS peers 36ms (36ms|1ms)
+  [+] restores the original inode after a real Win32 link-creation failure 34ms (34ms|0ms)
+  [+] restores the original inode and late alternate stream after creating the new link 33ms (33ms|0ms)
+  [+] refuses a timestamp change even with matching bytes and inode at final native verification 33ms (33ms|0ms)
+  [+] preserves both originals if a sibling backup path is already occupied 20ms (20ms|0ms)
+  [+] checks the actual open file handle before appending to a journal 14ms (13ms|0ms)
+  [+] rejects a junction ancestor for identity lookups and moves, even with a valid file digest 16ms (16ms|0ms)
+  [+] rejects a wildcard before treating it as a literal metadata request 9ms (9ms|0ms)
+  [+] pins an empty directory and its ancestors until a verified directory lease closes 20ms (19ms|0ms)
+  [+] can pin a directory without listing it and refuses to guess about inaccessible children 41ms (41ms|0ms)
+  [+] refuses a duplicate held exclusively by another handle 13ms (12ms|0ms)
+  [+] refuses to discard an alternate data stream during hardlink replacement 20ms (20ms|0ms)
+  [+] refuses a handle-bound rename when its destination already exists 16ms (16ms|0ms)
+  [+] refuses to merge files with different access rules 15ms (15ms|0ms)
+  [+] refuses a survivor whose actual NTFS peer count has reached 1023 971ms (971ms|0ms)
+
+Describing Core safety and persistence
+What if: Performing the operation "Export text and JSON storage audit reports" on target "C:\Users\alexandre.calais\AppData\Local\Temp\e4e72449-446d-4307-aa38-072641633bfd\menu-preview-reports".
+  [+] keeps interactive live mode and audit exports disabled under WhatIf 7.53s (7.53s|1ms)
+  [+] validates Configure inputs, resolves local relative paths, and honors WhatIf 195ms (195ms|0ms)
+  [+] rejects out-of-range file size thresholds before scanning or saving settings 43ms (42ms|0ms)
+  [+] merges partial configuration updates and rejects an invalid protection schema 1.24s (1.24s|0ms)
+  [+] does not classify a large FAT32 disk as cloud using capacity alone 6ms (6ms|0ms)
+  [+] blocks offline and recall attributes and all sixteen cloud tags 17ms (17ms|0ms)
+  [+] requires both live gates and never persists a live setting 989ms (988ms|0ms)
+  [+] recovers complete WAL records preceding a torn UTF-8 write 209ms (209ms|0ms)
+  [+] refuses a complete WAL record with an unsupported schema or non-UUID operation 204ms (204ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\Documents\GitHub\Dedup\tests\Guardrails.Tests.ps1'
+Describing Authorization, path boundaries and exports
+  [+] requires ordinal tokens even when culture-aware comparisons ignore an embedded character 17ms (17ms|1ms)
+  [+] keeps live mode disabled on a lookalike menu token 979ms (979ms|0ms)
+  [+] restores caller encoding on startup failure and exposes only the public module surface 10ms (10ms|0ms)
+  [+] resolves a real drive quarantine path without creating it and refuses recursive staging 7ms (7ms|0ms)
+  [+] checks the state location against CLI exclusions before parsing its configuration 392ms (391ms|0ms)
+  [+] exports a BOM-free plan with spreadsheet-safe display fields and unmodified in-memory paths 18ms (18ms|0ms)
+
+Describing Write-ahead recovery journal integrity
+  [+] refuses a journal hardlinked to another file before appending any bytes 13ms (12ms|1ms)
+  [+] rejects duplicate intent before recovering any operation in the manifest 278ms (277ms|0ms)
+  [+] rejects changed evidence before recovering any operation in the manifest 251ms (251ms|0ms)
+  [+] rejects orphan outcome before recovering any operation in the manifest 201ms (201ms|0ms)
+  [+] does not treat a FAILED intent as a crash even if matching staged data exists 404ms (404ms|0ms)
+  [+] does not treat a ABORTED intent as a crash even if matching staged data exists 637ms (637ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\Documents\GitHub\Dedup\tests\Migration.Tests.ps1'
+Describing Migration guards
+  [+] rejects missing authorization, nesting, and recovery journals inside either tree 881ms (880ms|1ms)
+  [+] blocks a would-be copy into a configured cloud exclusion under the new destination 195ms (195ms|0ms)
+  [+] inherits protection from a hardlink outside the migration source even with command-line paths 631ms (630ms|0ms)
+  [+] rejects a matching SHA-256 if the destination shares the source inode 824ms (822ms|2ms)
+  [+] produces identical SHA-256 trees with 1 or 4 workers and refuses named streams 543ms (542ms|2ms)
+
+Running tests from 'C:\Users\alexandre.calais\Documents\GitHub\Dedup\tests\Scan.Tests.ps1'
+Describing NTFS inventory and content grouping
+  [+] rejects a near-duplicate that collides in size and both quick hash windows 561ms (559ms|2ms)
+  [+] only persists with the execution token and invalidates a same-size in-place edit 1.76s (1.75s|2ms)
+  [+] detects peers outside scan roots, propagates protection and accounts for zero recoverable bytes 1.45s (1.45s|2ms)
+  [+] excludes real offline files and recognizes both recall flags and cloud reparse tags 460ms (458ms|2ms)
+  [+] honors a local cloud exclusion supplied using its Windows short name 768ms (768ms|0ms)
+  [+] combines saved and per-scan protections, extensions and exclusions 1.24s (1.24s|0ms)
+  [+] blocks state reads and writes under an excluded directory 63ms (61ms|2ms)
+  [+] blocks state reads and writes under an excluded hash_cache.json 575ms (575ms|0ms)
+  [+] blocks state reads and writes under an excluded last_scan_v3.json 1.1s (1.1s|0ms)
+  [+] does not deduplicate its own state or a peer of a journal file 641ms (641ms|0ms)
+  [+] keeps interrupted hardlink backups out of the scan, including aliases elsewhere 616ms (615ms|0ms)
+  [+] does not hash a local alias of an excluded cloud peer 919ms (919ms|0ms)
+  [+] does not follow a junction, a blacklisted subtree or overlapping scan roots 452ms (452ms|0ms)
+  [+] exports one CSV row per duplicate entry and keeps JSON as the default 1.27s (1.27s|0ms)
+What if: Performing the operation "Export the scan report" on target "C:\Users\alexandre.calais\AppData\Local\Temp\f55adf07-acbe-4d54-8728-e31a255f8895\24adf270e72a4683ab1c3cd6a2cb65a8\report\Dedup_Scan_20261213T1717101600635Z.csv".
+  [+] exports just CSV headers for an empty scan and skips CSV writes under WhatIf 954ms (952ms|2ms)
+What if: Performing the operation "Export the scan report" on target "C:\Users\alexandre.calais\AppData\Local\Temp\f55adf07-acbe-4d54-8728-e31a255f8895\ce6020faf77d4c2cb8e4a74dd9c7f3dd\report\Dedup_Scan_20261213T1717111615131Z.json".
+  [+] leaves state and reports unwritten when WhatIf is requested 490ms (490ms|0ms)
+  [+] honors cancellation for an empty scan scope 7ms (7ms|0ms)
+  [+] leaves state and reports unwritten when grouping is canceled 174ms (173ms|0ms)
+
+Describing Storage placement and deterministic survivors
+  [+] uses the unique storage ID ahead of a shared USB bridge serial or a misleading disk number 9ms (6ms|2ms)
+  [+] shares one queue per disk and bounds rotational, unknown, NVMe and SSD scheduling 14ms (13ms|0ms)
+  [+] ranks Newest deterministically, keeps protected peers first and excludes deleted entries 15ms (15ms|0ms)
+  [+] ranks Oldest deterministically, keeps protected peers first and excludes deleted entries 3ms (2ms|0ms)
+  [+] ranks LocalFirst deterministically, keeps protected peers first and excludes deleted entries 3ms (3ms|0ms)
+  [+] ranks DriveFirst deterministically, keeps protected peers first and excludes deleted entries 5ms (5ms|0ms)
+  [+] ranks ShortestPath deterministically, keeps protected peers first and excludes deleted entries 3ms (2ms|0ms)
+
+Describing Google Drive zero-download transport
+  [+] refuses a PATH executable within a custom cloud exclusion before launching it 166ms (165ms|1ms)
+  [+] streams SHA-256 and MD5-only records and performs no file-content command during a dry scan 738ms (738ms|0ms)
+  [+] forwards the CSV format through AutoPilot and guards spreadsheet-like Drive paths 462ms (461ms|2ms)
+  [+] reads lowercase rclone hash names and preserves a literal ISO date filename 572ms (571ms|0ms)
+  [+] does not downgrade a malformed server SHA-256 digest to MD5 352ms (352ms|0ms)
+  [+] blocks trash when a second same-name object appears even if stat returns the original ID 1.23s (1.23s|0ms)
+  [+] journals the verified Drive Trash action and never retries deletefile by name 1.36s (1.36s|0ms)
+  [+] checks stat with hashes and sends removals exclusively to Google Drive Trash 602ms (602ms|0ms)
+  [+] refuses a Drive action when the survivor remote checksum drifts 1.08s (1.08s|1ms)
+  [+] refuses a Drive action when the target remote checksum drifts 1.01s (1.01s|0ms)
+  [+] refuses to quarantine a local duplicate when its Drive survivor checksum drifts 1.47s (1.47s|0ms)
+  [+] excludes duplicate Drive paths even when one object has no usable checksum 275ms (273ms|2ms)
+  [+] excludes a Drive object reported under multiple paths 288ms (288ms|0ms)
+  [+] excludes a Drive object even when its second path is filtered by extension 296ms (296ms|0ms)
+  [+] withholds MD5-only groups when SHA-256 metadata establishes an MD5 collision 325ms (325ms|0ms)
+  [+] honors Windows separators and remote-name case in Drive protection 286ms (286ms|0ms)
+  [+] blocks trash when the configured remote does not use the Google Drive backend 136ms (136ms|0ms)
+  [+] propagates process failures and aborts parsing on a bounded timeout 4.36s (4.36s|0ms)
+Tests completed in 116.71s
+Tests Passed: 123, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0
+Pester 5.9.2: 123 passed, 0 failed, 0 skipped.

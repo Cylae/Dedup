@@ -1,0 +1,1 @@
+NTFS portable lab passed. 14 processes, 4194321 bytes per candidate, 4 cache hits, 2 cultures, 6 malformed inputs, 3 concurrent writers, 38510 ms.

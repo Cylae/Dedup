@@ -1,0 +1,5 @@
+Exception: C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-ifzxjoyo.1ic\source\scripts\Test-Repository.ps1:23
+Line |
+  23 |          throw "Pester verification incomplete or failed: $($result.Re .
+     |          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Pester verification incomplete or failed: Failed.

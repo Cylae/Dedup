@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "success": false,
+  "started_utc": "2026-12-13T23:18:02.1289863Z",
+  "mode": "fast",
+  "commit": "51930c6d8954b89731e2d1398bd541c64116eeac",
+  "tree": null,
+  "duration_ms": 57400,
+  "environment": {
+    "os": "10.0.26300.0",
+    "pwsh": "7.6.7",
+    "filesystem": "NTFS",
+    "modules": {
+      "Pester": "5.9.2",
+      "PSScriptAnalyzer": "1.25.0"
+    },
+    "isolation": "Windows process and temporary NTFS directory",
+    "elevated": false,
+    "guest_tools": []
+  },
+  "steps": [
+    {
+      "name": "environment",
+      "exit_code": 0,
+      "duration_ms": 3893
+    },
+    {
+      "name": "build",
+      "exit_code": 0,
+      "duration_ms": 4368
+    },
+    {
+      "name": "static",
+      "exit_code": 1,
+      "duration_ms": 48204
+    },
+    {
+      "name": "teardown",
+      "exit_code": 0,
+      "duration_ms": 207
+    }
+  ],
+  "bundle_sha256": "36F6B44E82422B7A4DA7E867AED4A09A946F67C2CDFCC675D330BC2055847925",
+  "pester": null
+}

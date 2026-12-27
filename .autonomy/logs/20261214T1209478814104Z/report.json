@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "success": true,
+  "started_utc": "2026-12-14T12:09:47.8774295Z",
+  "mode": "clean-room",
+  "commit": "497cc1f44394a1232b2fc3e7042ae2e97485eb45",
+  "tree": "5083114e282caa1274f535693a7b3622bb977281",
+  "duration_ms": 185927,
+  "environment": {
+    "os": "10.0.26300.0",
+    "pwsh": "7.6.7",
+    "filesystem": "NTFS",
+    "modules": {
+      "Pester": "5.9.2",
+      "PSScriptAnalyzer": "1.25.0"
+    },
+    "isolation": "Windows process and temporary NTFS directory",
+    "elevated": false,
+    "guest_tools": []
+  },
+  "steps": [
+    {
+      "name": "environment",
+      "exit_code": 0,
+      "duration_ms": 1221
+    },
+    {
+      "name": "archive",
+      "exit_code": 0,
+      "duration_ms": 398
+    },
+    {
+      "name": "build",
+      "exit_code": 0,
+      "duration_ms": 956
+    },
+    {
+      "name": "static",
+      "exit_code": 0,
+      "duration_ms": 12812
+    },
+    {
+      "name": "contracts",
+      "exit_code": 0,
+      "duration_ms": 4237
+    },
+    {
+      "name": "lab",
+      "exit_code": 0,
+      "duration_ms": 39174
+    },
+    {
+      "name": "pester",
+      "exit_code": 0,
+      "duration_ms": 126799
+    },
+    {
+      "name": "teardown",
+      "exit_code": 0,
+      "duration_ms": 102
+    }
+  ],
+  "bundle_sha256": "564B2070B09B61283C6E0166D11243CC08FD62A03F99F7C4DB8735D7BBFF6D35",
+  "pester": {
+    "passed": 150,
+    "failed": 0,
+    "skipped": 0
+  }
+}

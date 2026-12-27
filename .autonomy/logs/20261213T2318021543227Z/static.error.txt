@@ -1,0 +1,5 @@
+System.Management.Automation.RuntimeException: static exited with 1. Inspect the private log directory C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\logs\20261213T2318021543227Z.
+at Invoke-GateProcess, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 160
+at <ScriptBlock>, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 196
+at Invoke-GateStep, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 40
+at <ScriptBlock>, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 196

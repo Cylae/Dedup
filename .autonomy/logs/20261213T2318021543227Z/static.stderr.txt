@@ -1,0 +1,6 @@
+Exception: C:\Users\alexandre.calais\Documents\GitHub\Dedup\scripts\Test-Repository.ps1:77
+Line |
+  77 |  if ($issues.Count) { throw ($issues -join "`n") }
+     |                       ~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | Test-Contracts.ps1:268: Information PSAvoidUsingPositionalParameters Cmdlet 'Assert-ObjectShape' has positional
+     | parameter. Please use named parameters instead of positional parameters when calling a command.

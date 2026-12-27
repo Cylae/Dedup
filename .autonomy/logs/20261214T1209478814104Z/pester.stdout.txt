@@ -1,0 +1,215 @@
+Pester v5.9.2
+
+Starting discovery in 11 files.
+Discovery found 150 tests in 1.31s.
+Running tests.
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Actions.Tests.ps1'
+Describing Guarded duplicate actions on NTFS
+  [+] keeps an unrequested preflight entirely in memory and rejects a missing live token before export 4.01s (3.97s|38ms)
+  [+] preserves saved protections with additional CLI roots even for a scan created before the configuration 1.74s (1.73s|4ms)
+  [+] aborts on a locked survivor with no mutation 1.77s (1.76s|3ms)
+  [+] aborts on a locked target with no mutation 1.01s (1s|2ms)
+  [+] moves a complete peer set only by opt-in and restores both names to the same inode 3.96s (3.96s|2ms)
+  [+] refuses a stale scan whose proposed survivor would be replaced by the batch snapshot 1.14s (1.14s|1ms)
+  [+] requires OVERRIDE in live review and rejects tampered quarantine bytes during undo 2.38s (2.38s|2ms)
+  [+] writes dry-run preflight without changing targets, scan flags or operational state 789ms (788ms|1ms)
+  [+] rejects a last-survivor plan even with an explicit execution token 805ms (803ms|2ms)
+  [+] honors WhatIf without requiring a token or writing a preflight file 869ms (867ms|2ms)
+  [+] uses the current protected path list when planning from an existing scan 740ms (738ms|2ms)
+  [+] plans zero-byte duplicates only when IncludeEmpty is set 954ms (952ms|2ms)
+  [+] provides the recovery journal when a live batch partially commits 1.3s (1.3s|2ms)
+  [+] refuses a second hardlink peer added after the PowerShell preflight 425ms (423ms|2ms)
+  [+] aborts after survivor digest drift even when byte count and mtime are unchanged 1.11s (1.11s|2ms)
+  [+] aborts after target digest drift even when byte count and mtime are unchanged 1.31s (1.3s|2ms)
+  [+] hardlinks multiple independent targets while retaining correct canonical peer evidence 1.01s (1s|3ms)
+  [+] indexes, hashes, quarantines and restores a path longer than 265 characters 3.28s (3.28s|2ms)
+  [+] falls back to quarantine at a configured Recycle Bin byte threshold 1.08s (1.08s|1ms)
+  [+] restores committed and crash-interrupted entries without overwriting a collision 1.53s (1.53s|1ms)
+  [+] restores one staged file to an alternate path without touching its occupied original 3.98s (3.98s|1ms)
+  [+] recovers an interrupted hardlink swap from its verified sibling backup to its original path 289ms (288ms|2ms)
+  [+] recovers an interrupted hardlink swap from its verified sibling backup to an alternate path 306ms (306ms|0ms)
+
+Describing Verified migration and rollback
+  [+] does not copy into a destination created by another writer during preflight 501ms (498ms|3ms)
+  [+] honors WhatIf and refuses a destination inside a protected tree 534ms (533ms|1ms)
+  [+] runs Robocopy, ignores a junction, verifies all files and restores the source tree 1.03s (1.03s|1ms)
+  [+] detects one byte of corruption introduced after real Robocopy and leaves the source in place 654ms (653ms|1ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Architecture.Tests.ps1'
+Describing Module composition
+  [+] loads each PowerShell source once in both module and portable builds 10ms (8ms|2ms)
+  [+] keeps direct calls between files acyclic and dependencies ahead of callers 6ms (6ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\AuditAndReview.Tests.ps1'
+Describing Read-only storage audit
+  [+] exports readable report files without writing application state 6.81s (6.81s|1ms)
+  [+] refuses a saved cloud report destination even when the caller provides different exclusions 208ms (207ms|0ms)
+  [+] reports partition gaps without double-counting overlaps and distinguishes a RAW disk 23ms (22ms|0ms)
+  [+] retains SMART bridge type, ATA sector counts, NVMe counters and nonzero exit information 98ms (98ms|1ms)
+What if: Performing the operation "Export text and JSON storage audit reports" on target "C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\pester\TEMP\87ee9b9a-b4e0-40cd-b5e6-760655e401ca\preview-reports".
+  [+] returns the storage snapshot without creating reports when the launcher uses WhatIf 7.42s (7.41s|1ms)
+  [+] measures long-path account caches while skipping directory junctions 744ms (744ms|0ms)
+  [+] uses the effective DriveFS override and inspects only its account content_cache 154ms (154ms|0ms)
+  [+] fails closed when the effective DriveFS setting is unreadable 179ms (178ms|0ms)
+  [+] keeps configured cache protections and never contacts the client on a blocked purge 104ms (104ms|0ms)
+  [+] captures separated process streams and applies the audit deadline 1.31s (1.31s|0ms)
+
+Describing Interactive hardlink-aware planning
+  [+] rejects removal of every active inode 16ms (12ms|4ms)
+  [+] deduplicates explicit target indices and retains an active survivor 10ms (9ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\BatchValidation.Tests.ps1'
+Describing Validation before the first live operation
+  [+] rejects a conflicting final row before moving an earlier target or opening a journal 1.1s (1.1s|0ms)
+  [+] applies new extension exclusions to either endpoint of a reused scan 1.29s (1.29s|2ms)
+  [+] excludes the entire inode when a peer outside the scan has a blocked extension 947ms (944ms|3ms)
+  [+] stops when the reviewed menu target becomes protected instead of switching targets 1.15s (1.15s|1ms)
+
+Describing Batch identity and capacity rules
+  [+] preserves case-sensitive Drive paths and IDs and rejects repeated object identities 27ms (25ms|2ms)
+  [+] reserves hardlink capacity across all rows without changing the scan 16ms (16ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Build.Tests.ps1'
+Describing Portable launcher build
+  [+] includes new folders in module order and ignores paths in comments 293ms (292ms|0ms)
+  [+] preserves an existing bundle when the launcher import changes 206ms (205ms|0ms)
+  [+] requires executable loader commands even when the expected text survives in comments 234ms (233ms|0ms)
+  [+] replaces a prior output without writing through its hardlinks 378ms (363ms|15ms)
+  [+] keeps a locked output intact and removes temporary build files after a failed publish 249ms (249ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Core.Native.Tests.ps1'
+Describing Native NTFS file operations
+  [+] replaces a hidden read-only system duplicate and verifies both NTFS peers 38ms (37ms|0ms)
+  [+] restores the original inode after a real Win32 link-creation failure 40ms (40ms|0ms)
+  [+] restores the original inode and late alternate stream after creating the new link 39ms (38ms|0ms)
+  [+] refuses a timestamp change even with matching bytes and inode at final native verification 46ms (45ms|0ms)
+  [+] preserves both originals if a sibling backup path is already occupied 26ms (25ms|1ms)
+  [+] checks the actual open file handle before appending to a journal 17ms (17ms|0ms)
+  [+] rejects a junction ancestor for identity lookups and moves, even with a valid file digest 26ms (25ms|0ms)
+  [+] rejects a wildcard before treating it as a literal metadata request 11ms (11ms|0ms)
+  [+] pins an empty directory and its ancestors until a verified directory lease closes 26ms (26ms|0ms)
+  [+] can pin a directory without listing it and refuses to guess about inaccessible children 41ms (40ms|0ms)
+  [+] refuses a duplicate held exclusively by another handle 12ms (12ms|0ms)
+  [+] refuses to discard an alternate data stream during hardlink replacement 18ms (17ms|0ms)
+  [+] refuses a handle-bound rename when its destination already exists 19ms (19ms|0ms)
+  [+] refuses to merge files with different access rules 18ms (18ms|0ms)
+  [+] refuses a survivor whose actual NTFS peer count has reached 1023 884ms (884ms|0ms)
+
+Describing Core safety and persistence
+What if: Performing the operation "Export text and JSON storage audit reports" on target "C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\pester\TEMP\25b99348-ee79-4ede-90ff-c2c71170692b\menu-preview-reports".
+  [+] keeps interactive live mode and audit exports disabled under WhatIf 6.38s (6.38s|1ms)
+  [+] validates Configure inputs, resolves local relative paths, and honors WhatIf 120ms (120ms|0ms)
+  [+] rejects out-of-range file size thresholds before scanning or saving settings 42ms (42ms|0ms)
+  [+] merges partial configuration updates and rejects an invalid protection schema 732ms (732ms|0ms)
+  [+] does not classify a large FAT32 disk as cloud using capacity alone 7ms (6ms|0ms)
+  [+] blocks offline and recall attributes and all sixteen cloud tags 18ms (16ms|2ms)
+  [+] requires both live gates and never persists a live setting 380ms (380ms|0ms)
+  [+] recovers complete WAL records preceding a torn UTF-8 write 124ms (124ms|0ms)
+  [+] refuses a complete WAL record with an unsupported schema or non-UUID operation 155ms (154ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Documentation.Tests.ps1'
+Describing Published walkthrough
+  [+] produces the documented plan from both launchers in fresh processes 8.66s (8.66s|1ms)
+  [+] resolves repository links and section anchors in the user guides 20ms (20ms|0ms)
+
+Describing Gate diagnostics
+  [+] prints unique repository locations without raw failure data or absolute paths 21ms (20ms|1ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Guardrails.Tests.ps1'
+Describing Authorization, path boundaries and exports
+  [+] honors lowercase protection names and rejects duplicate or case-colliding configuration keys 296ms (295ms|1ms)
+  [+] requires ordinal tokens even when culture-aware comparisons ignore an embedded character 20ms (20ms|0ms)
+  [+] keeps live mode disabled on a lookalike menu token 1.25s (1.25s|0ms)
+  [+] restores caller encoding on startup failure and exposes only the public module surface 9ms (9ms|0ms)
+  [+] resolves a real drive quarantine path without creating it and refuses recursive staging 15ms (15ms|0ms)
+  [+] checks the state location against CLI exclusions before parsing its configuration 374ms (374ms|0ms)
+  [+] exports a BOM-free plan with spreadsheet-safe display fields and unmodified in-memory paths 15ms (15ms|0ms)
+
+Describing Write-ahead recovery journal integrity
+  [+] rejects a complete line with conflicting outcome fields before any recovery 500ms (500ms|1ms)
+  [+] refuses a journal hardlinked to another file before appending any bytes 15ms (15ms|0ms)
+  [+] rejects duplicate intent before recovering any operation in the manifest 499ms (498ms|0ms)
+  [+] rejects changed evidence before recovering any operation in the manifest 759ms (758ms|1ms)
+  [+] rejects orphan outcome before recovering any operation in the manifest 303ms (303ms|0ms)
+  [+] does not treat a FAILED intent as a crash even if matching staged data exists 339ms (339ms|0ms)
+  [+] does not treat a ABORTED intent as a crash even if matching staged data exists 360ms (360ms|0ms)
+
+Describing Journal boundaries and type checks
+  [+] keeps a multi-block complete record and ignores an invalid multi-block tail 280ms (280ms|1ms)
+  [+] rejects coerced schema versions, phase lookalikes and changed evidence types 239ms (239ms|0ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Migration.Tests.ps1'
+Describing Migration guards
+  [+] rejects missing authorization, nesting, and recovery journals inside either tree 1.15s (1.15s|0ms)
+  [+] blocks a would-be copy into a configured cloud exclusion under the new destination 308ms (308ms|0ms)
+  [+] inherits protection from a hardlink outside the migration source even with command-line paths 541ms (541ms|0ms)
+  [+] rejects a matching SHA-256 if the destination shares the source inode 804ms (803ms|1ms)
+  [+] produces identical SHA-256 trees with 1 or 4 workers and refuses named streams 494ms (493ms|1ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Scan.Tests.ps1'
+Describing NTFS inventory and content grouping
+  [+] rejects a near-duplicate that collides in size and both quick hash windows 639ms (637ms|2ms)
+  [+] only persists with the execution token and invalidates a same-size in-place edit 1.47s (1.47s|1ms)
+  [+] detects peers outside scan roots, propagates protection and accounts for zero recoverable bytes 1.43s (1.43s|1ms)
+  [+] excludes real offline files and recognizes both recall flags and cloud reparse tags 427ms (425ms|2ms)
+  [+] honors a local cloud exclusion supplied using its Windows short name 319ms (319ms|0ms)
+  [+] combines saved and per-scan protections, extensions and exclusions 729ms (729ms|0ms)
+  [+] blocks state reads and writes under an excluded directory 66ms (63ms|2ms)
+  [+] blocks state reads and writes under an excluded hash_cache.json 90ms (89ms|1ms)
+  [+] blocks state reads and writes under an excluded last_scan_v3.json 171ms (171ms|0ms)
+  [+] does not deduplicate its own state or a peer of a journal file 537ms (537ms|0ms)
+  [+] keeps interrupted hardlink backups out of the scan, including aliases elsewhere 405ms (405ms|0ms)
+  [+] does not hash a local alias of an excluded cloud peer 396ms (395ms|0ms)
+  [+] does not follow a junction, a blacklisted subtree or overlapping scan roots 309ms (309ms|0ms)
+  [+] exports one CSV row per duplicate entry and keeps JSON as the default 817ms (817ms|0ms)
+What if: Performing the operation "Export the scan report" on target "C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\pester\TEMP\ac84d69e-c902-4fff-913e-dcefc75be7d2\cead8480d7404f838ce7168951cef476\report\Dedup_Scan_20261214T1212304726336Z.csv".
+  [+] exports just CSV headers for an empty scan and skips CSV writes under WhatIf 767ms (765ms|2ms)
+What if: Performing the operation "Export the scan report" on target "C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\pester\TEMP\ac84d69e-c902-4fff-913e-dcefc75be7d2\ccadf2826c2b40b3bfdaf5892d4a0c55\report\Dedup_Scan_20261214T1212313057648Z.json".
+  [+] leaves state and reports unwritten when WhatIf is requested 420ms (419ms|1ms)
+  [+] honors cancellation for an empty scan scope 10ms (9ms|0ms)
+  [+] leaves state and reports unwritten when grouping is canceled 179ms (178ms|0ms)
+
+Describing Storage placement and deterministic survivors
+  [+] uses the unique storage ID ahead of a shared USB bridge serial or a misleading disk number 10ms (9ms|1ms)
+  [+] shares one queue per disk and bounds rotational, unknown, NVMe and SSD scheduling 14ms (14ms|0ms)
+  [+] ranks Newest deterministically, keeps protected peers first and excludes deleted entries 14ms (14ms|0ms)
+  [+] ranks Oldest deterministically, keeps protected peers first and excludes deleted entries 5ms (5ms|0ms)
+  [+] ranks LocalFirst deterministically, keeps protected peers first and excludes deleted entries 3ms (2ms|0ms)
+  [+] ranks DriveFirst deterministically, keeps protected peers first and excludes deleted entries 2ms (2ms|0ms)
+  [+] ranks ShortestPath deterministically, keeps protected peers first and excludes deleted entries 2ms (1ms|0ms)
+
+Describing Google Drive zero-download transport
+  [+] refuses a PATH executable within a custom cloud exclusion before launching it 134ms (134ms|1ms)
+  [+] streams SHA-256 and MD5-only records and performs no file-content command during a dry scan 618ms (617ms|0ms)
+  [+] forwards the CSV format through AutoPilot and guards spreadsheet-like Drive paths 429ms (428ms|2ms)
+  [+] reads lowercase rclone hash names and preserves a literal ISO date filename 527ms (527ms|0ms)
+  [+] does not downgrade a malformed server SHA-256 digest to MD5 269ms (268ms|1ms)
+  [+] blocks trash when a second same-name object appears even if stat returns the original ID 1.18s (1.18s|0ms)
+  [+] journals the verified Drive Trash action and never retries deletefile by name 1.39s (1.38s|1ms)
+  [+] checks stat with hashes and sends removals exclusively to Google Drive Trash 796ms (795ms|0ms)
+  [+] refuses a Drive action when the survivor remote checksum drifts 963ms (963ms|0ms)
+  [+] refuses a Drive action when the target remote checksum drifts 1.05s (1.05s|1ms)
+  [+] refuses to quarantine a local duplicate when its Drive survivor checksum drifts 1.16s (1.16s|0ms)
+  [+] excludes duplicate Drive paths even when one object has no usable checksum 295ms (292ms|2ms)
+  [+] excludes a Drive object reported under multiple paths 296ms (295ms|0ms)
+  [+] excludes a Drive object even when its second path is filtered by extension 307ms (306ms|0ms)
+  [+] withholds MD5-only groups when SHA-256 metadata establishes an MD5 collision 365ms (360ms|4ms)
+  [+] honors Windows separators and remote-name case in Drive protection 398ms (397ms|1ms)
+  [+] blocks trash when the configured remote does not use the Google Drive backend 171ms (171ms|1ms)
+  [+] propagates process failures and aborts parsing on a bounded timeout 4.29s (4.29s|3ms)
+
+Running tests from 'C:\Users\alexandre.calais\AppData\Local\Temp\DmpGate-30xwrn0t.tol\source\tests\Scope.Tests.ps1'
+Describing Explicit scope cannot expand to a default scan
+  [+] rejects a blank remote in Scan and Auto before local discovery 125ms (123ms|2ms)
+  [+] rejects an explicitly empty in-memory scan before AutoPilot starts another scan 11ms (11ms|0ms)
+  [+] rejects roots that would be ignored with a supplied scan 10ms (10ms|0ms)
+
+Describing Selective restoration
+  [+] rejects an empty selection even with live authorization 998ms (998ms|0ms)
+  [+] validates the entire selection before applying any matching ID 1.54s (1.54s|0ms)
+  [+] refuses alternate destinations reserved for operational state and recovery 1.94s (1.94s|0ms)
+  [+] keeps a collision out of a blank menu selection even when the path becomes vacant 1.82s (1.82s|0ms)
+Tests completed in 125.07s
+Tests Passed: 150, Failed: 0, Skipped: 0, Inconclusive: 0, NotRun: 0
+Pester 5.9.2: 150 passed, 0 failed, 0 skipped.

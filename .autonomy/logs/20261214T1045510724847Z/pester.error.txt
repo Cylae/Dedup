@@ -1,0 +1,5 @@
+System.Management.Automation.RuntimeException: pester exited with 1. Inspect the private log directory C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\logs\20261214T1045510724847Z.
+at Invoke-GateProcess, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 160
+at <ScriptBlock>, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 200
+at Invoke-GateStep, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 40
+at <ScriptBlock>, C:\Users\alexandre.calais\Documents\GitHub\Dedup\.autonomy\gatekeeper.ps1: line 200
