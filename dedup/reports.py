@@ -54,7 +54,15 @@ def export(path: Path, data: dict):
                 ),
             )
         elif data["command"] == "compare":
-            keys: tuple[str, ...] = ("strategy", "actions", "hardlink", "quarantine", "trash", "bytes")
+            keys: tuple[str, ...] = (
+                "strategy",
+                "actions",
+                "hardlink",
+                "quarantine",
+                "trash",
+                "bytes",
+                "delete",
+            )
             content = _csv(keys, ([row[k] for k in keys] for row in data["comparison"]))
         else:
             keys = (
@@ -141,7 +149,7 @@ def show(data: dict, *, limit=None):
         narrow = sys.stdout.isatty() and terminal.width() < 68
         if not narrow:
             print(
-                f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Logical bytes':>16}"
+                f"\n{'Strategy':<20} {'Link':>6} {'Quarantine':>12} {'Trash':>7} {'Delete':>7} {'Logical bytes':>16}"
             )
         for row in _visible(data["comparison"], limit, "strategies"):
             if narrow:
@@ -150,18 +158,21 @@ def show(data: dict, *, limit=None):
                     f"Link {row['hardlink']:,}",
                     f"Quarantine {row['quarantine']:,}",
                     f"Trash {row['trash']:,}",
+                    f"Delete {row.get('delete', 0):,}",
                     f"Logical {size(row['bytes'])}",
                 )
                 continue
             print(
                 f"{row['strategy']:<20} {row['hardlink']:>6} {row['quarantine']:>12} "
-                f"{row['trash']:>7} {row['bytes']:>16,}"
+                f"{row['trash']:>7} {row.get('delete', 0):>7} {row['bytes']:>16,}"
             )
     if "plan" in data:
         rows = data["plan"]["actions"]
         print(f"\nPreview only  {_count(len(rows), 'action')}")
         if "stats" not in data and "file_type" in data["plan"]:
             print(f"File types  {data['plan']['file_type']}")
+        if any(row["action"] == "delete" for row in rows):
+            print("Warning  Permanent local deletion without Recycle Bin or undo.")
         for row in _visible(rows, limit, "actions"):
             target = row["target"]
             print(f"  {row['action']}  {target['path']}  ({target['size']:,} bytes)")

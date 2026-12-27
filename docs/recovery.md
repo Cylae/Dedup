@@ -8,6 +8,7 @@ Back up irreplaceable files before applying a plan. Pause other writers and sync
 | --- | --- | --- |
 | Local quarantine | Each selected name moves to a sibling `.dedup-quarantine\OPERATION_ID` on its original volume. | Restore it using the local session journal. The data still occupies storage. |
 | Hardlink | The target becomes another name for the survivor. An independent staged copy is discarded after link verification. | Completed swaps have no local undo. A retained backup from an interrupted swap may be recoverable. |
+| Permanent local deletion | The staged single-link file is discarded after verification. | No undo after success. An interrupted intent with a retained stage can be restored. |
 | Drive Trash | The client asks Google Drive to trash the verified object. | Use Google Drive while the object is retained. |
 | Folder migration | A verified new tree remains at the destination and the source moves to quarantine. | Restore the source. The destination remains available. |
 | DriveFS staging | Each eligible account cache moves to quarantine while Drive is closed. | Quit Drive before restoring the original cache. |

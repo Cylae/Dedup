@@ -14,7 +14,7 @@ python -m dedup one-click --all-drives --drive 'gdrive:' --progress-scope total
 
 The local arguments can be files or directories. A Drive-only command needs just `--drive`. A regular scan, comparison or plan with no scope stops. The `one-click` command defaults to the current directory when no scope is supplied.
 
-Double-clicking `One-Click.cmd` runs `one-click --debug --choose --summary`. Choose a folder, all eligible local drives, or all local drives with a [Google Drive profile](drive.md). Cancel to exit before scanning. Use `--pick` for the folder dialog alone. Both dialogs replace explicit paths and `--drive`.
+Double-clicking `One-Click.cmd` runs `one-click --debug --choose --summary`. Choose a folder or all eligible local drives, with or without a [Google Drive profile](drive.md). You can also scan Drive alone. Cancel to exit before scanning. Use `--pick` for the folder dialog alone. Both dialogs replace explicit paths and `--drive`.
 
 Use `--all-drives` without local paths to discover Windows drive letters automatically. This includes attached fixed and removable disks. Each eligible volume is scanned once. Network drives, virtual cloud mounts, unavailable letters and SUBST aliases are skipped. Saved and per-run exclusions still apply. The report shows the selected roots and warns about skipped letters.
 
@@ -128,7 +128,7 @@ Large previews need temporary space under the state directory or its nearest exi
 
 | Extension | Contents |
 | --- | --- |
-| `.html` | Self-contained [explorer](report.md) with five strategy comparisons for the entire scan. |
+| `.html` | Self-contained [explorer](report.md) with strategy comparisons for the entire scan. |
 | `.csv` | One row per duplicate entry for scans, per strategy for comparisons, or per proposed action for plans. |
 | `.json` | Full report for analysis, including warnings. Only a separate `plan --save` file is accepted by `apply`. |
 
@@ -151,6 +151,13 @@ python -m dedup apply photos.plan.json
 | `trash` | Move eligible Drive targets to Google Drive Trash. |
 | `smart-quarantine` | Prefer eligible hardlinks to the group survivor and quarantine the remaining eligible local targets. |
 | `smart-trash` | Prefer eligible local hardlinks and move eligible Drive targets to Trash. |
+| `drive-duplicates` | Keep one Drive copy per group and send other eligible Drive copies to Trash. Ignore local files. |
+| `keep-local` | Send Drive copies to Trash only when an eligible local copy survives. |
+| `clean-drive` | Use `keep-local` wherever possible and `drive-duplicates` elsewhere. |
+| `keep-drive` | Quarantine local copies only when a Drive copy survives. |
+| `free-local` | Permanently delete eligible single-link local files after verifying the owned Drive survivor. No undo. |
+
+The five [Drive-specific modes](drive.md#choose-where-to-recover-space) require SHA-256. They apply the keep preference within the required location. Review cannot reverse that direction. Purely local groups are untouched.
 
 A protected survivor cannot become a hardlink source because writes through another name would change it. Protected targets are always omitted. Drive and local paths may belong to one group. For example, with `--keep drive`, quarantine can move the **last local copy** if a verified Drive copy survives. Use `--protect` to preserve required offline copies.
 

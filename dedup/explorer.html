@@ -208,10 +208,10 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
       <summary>Compare strategies for the full scan</summary>
       <div class="table" tabindex="0" role="region" aria-label="All strategies">
         <table>
-          <thead><tr><th>Strategy</th><th>Actions</th><th>Hardlinks</th><th>Quarantined</th><th>Drive Trash</th><th>Logical size</th></tr></thead>
+          <thead><tr><th>Strategy</th><th>Actions</th><th>Hardlinks</th><th>Quarantined</th><th>Drive Trash</th><th>Delete local</th><th>Logical size</th></tr></thead>
           <tbody id="strategies"></tbody>
         </table>
-        <p class="small muted">Each row is a separate preview. Quarantine and Trash retain the data. Hardlinks share future edits.</p>
+        <p class="small muted">Each row is a separate preview. Quarantine retains local bytes. Drive Trash counts toward quota until permanent deletion. Directional strategies require SHA-256. Free-local permanently deletes local files without undo. Hardlinks share future edits.</p>
       </div>
     </details>
   </section>
@@ -309,7 +309,7 @@ function describeScan() {
       + count(scan.plan.actionCount) + (scan.plan.actionCount === 1 ? " action" : " actions")
       + " · At scan time";
     byId("plan-files").hidden = scan.command !== "one-click";
-    byId("planned-filter").hidden = scan.command !== "one-click";
+    byId("planned-filter").hidden = false;
     byId("plan-file").textContent = visible(scan.file);
     byId("plan-approval").textContent = scan.approval;
   }
@@ -340,7 +340,7 @@ function describeScan() {
   for (const plan of comparison || []) {
     const row = node("tr");
     row.append(node("td",plan.strategy));
-    for (const key of ["actions","hardlink","quarantine","trash"]) row.append(node("td",count(plan[key])));
+    for (const key of ["actions","hardlink","quarantine","trash","delete"]) row.append(node("td",count(plan[key] || 0)));
     row.append(node("td",size(plan.bytes)));
     byId("strategies").append(row);
   }
@@ -427,7 +427,7 @@ function entryCard(entry, first) {
   const card = node("div",null,"item"), head = node("div",null,"row"), badges = node("div",null,"badges");
   if (entry.decision) {
     const labels = {keep:"Keep", hardlink:"Replace with hardlink", quarantine:"Quarantine",
-      trash:"Move to Drive Trash", unchanged:"No action"};
+      delete:"Permanently delete local file", trash:"Move to Drive Trash", unchanged:"No action"};
     badges.append(node("span",labels[entry.decision],entry.decision === "keep" ? "tag keep" : "tag"));
   } else if (first) badges.append(node("span","Suggested survivor","tag keep"));
   badges.append(node("span",places[entry.source],"tag " + entry.source));

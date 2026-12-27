@@ -1,5 +1,6 @@
 """One-click with temporary local roots and an offline Google Drive subprocess."""
 
+import gc
 import io
 import json
 import os
@@ -119,9 +120,106 @@ class CombinedReview(Sandbox):
         self.browser.assert_not_called()
         self.assertFalse(self.state.exists())
 
+    def test_drive_only_from_launcher_and_verified_trash(self):
+        os.environ["DEDUP_DRIVE_FIXTURE"] = "pair"
+        self.discover.return_value = ([], ["unavailable"])
+        with patch.object(picker, "choose_scope", return_value=("drive", "archive:", "all", "local")):
+            data = self.cli("one-click", "--choose", "--strategy", "drive-duplicates")
+        self.assertEqual(data["plan"]["roots"], [])
+        self.assertEqual(data["stats"]["local"], 0)
+        (row,) = data["plan"]["actions"]
+        self.assertEqual(row["action"], "trash")
+        self.assertNotEqual(row["target"]["identity"], row["survivor"]["identity"])
+        self.assertEqual(self.commit_plan(data)["completed"], 1)
+
+    def test_cross_storage_plans_ignore_unrelated_pairs_and_keep_preference(self):
+        self.write("one", b"test")
+        self.write("two", b"test")
+        self.write("three", b"local")
+        self.write("four", b"local")
+        os.environ["DEDUP_DRIVE_FIXTURE"] = "pair"
+        result = self.cli(
+            "one-click",
+            self.files,
+            "--drive",
+            "archive:",
+            "--keep",
+            "drive",
+            "--strategy",
+            "clean-drive",
+        )
+        totals = {r["strategy"]: r for r in result["comparison"]}
+        for method, count in (
+            ("keep-local", 2),
+            ("keep-drive", 2),
+            ("clean-drive", 2),
+            ("drive-duplicates", 1),
+            ("free-local", 2),
+        ):
+            self.assertEqual(totals[method]["bytes"], 4 * count)
+            self.assertEqual(totals[method]["actions"], count)
+        for row in result["plan"]["actions"]:
+            self.assertEqual(row["survivor"]["source"], "local")
+            self.assertEqual(row["target"]["source"], "drive")
+        self.assertEqual(self.commit_plan(result)["completed"], 2)
+
+    def test_inverse_quarantine_and_restore(self):
+        local = self.write("test", b"test")
+        html = self.root / "plan.html"
+        data = self.preview("--strategy", "keep-drive", "--drive", "archive:", "--report", html)
+        meta = json.loads(html.read_text(encoding="utf8").split('id="scan">')[1].split("</script>")[0])
+        self.assertEqual(meta["groups"][0]["entries"][0]["source"], "drive")
+        self.assertEqual(meta["groups"][0]["entries"][1]["decision"], "quarantine")
+        result = self.commit_plan(data)
+        self.assertFalse(local.exists())
+        self.cli("restore", result["journal"], "--execute", "RESTORE")
+        self.assertEqual(local.read_bytes(), b"test")
+
+    def test_permanent_local_requires_stable_remote_and_explicit_approval(self):
+        local = self.write("original", b"test")
+        unrelated = self.write("other", b"none")
+        data = self.preview("--strategy", "free-local", "--drive", "archive:")
+        self.assertEqual(data["plan"]["actions"][0]["action"], "delete")
+        self.cli("apply", data["file"])
+        with patch.dict(os.environ, DEDUP_DRIVE_FIXTURE="changed"):
+            self.commit_plan(data, error=True)
+        self.assertEqual(local.read_bytes(), b"test")
+        result = self.commit_plan(data)
+        self.assertFalse(local.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(self.cli("restore", result["journal"])["items"], [])
+
+    def test_shared_remote_cannot_authorize_local_deletion(self):
+        local = self.write("original", b"test")
+        os.environ["DEDUP_DRIVE_FIXTURE"] = "shared"
+        data = self.preview("--strategy", "free-local", "--drive", "archive:")
+        self.assertIn("ownership", self.commit_plan(data, error=True))
+        self.assertEqual(local.read_bytes(), b"test")
+
+    def test_folder_drive_picker_limits_local_scope(self):
+        self.write("original", b"test")
+        with (
+            patch.object(
+                picker, "choose_scope", return_value=("folder-drive", "archive:", "all", "local")
+            ),
+            patch("dedup.__main__._choose_folder", return_value=str(self.files)),
+        ):
+            data = self.cli("one-click", "--choose", "--strategy", "keep-local")
+        self.assertEqual(data["plan"]["roots"], [str(self.files)])
+        self.assertEqual(len(data["plan"]["actions"]), 1)
+
+    def test_interrupted_delete_can_restore_stage(self):
+        local = self.write("original", b"test")
+        data = self.preview("--strategy", "free-local", "--drive", "archive:")
+        with patch("dedup.filesystem.discard", side_effect=OSError("interrupted")):
+            self.commit_plan(data, error=True)
+        (journal,) = self.cli("sessions")["journals"]
+        self.cli("restore", journal, "--execute", "RESTORE")
+        self.assertEqual(local.read_bytes(), b"test")
+
     def test_drive_trash_requires_approval_and_respects_protection(self):
         original = self.write("original.txt", b"test")
-        for strategy in ("trash", "smart-trash"):
+        for strategy in ("trash", "smart-trash", "keep-local", "clean-drive"):
             result = self.cli("one-click", self.files, "--drive", "archive:", "--strategy", strategy)
             (action,) = result["plan"]["actions"]
             self.assertEqual(action["action"], "trash")
@@ -265,6 +363,9 @@ class ScopePicker(unittest.TestCase):
             window = tk.Tk()
         except tk.TclError:
             self.skipTest("Tk display unavailable")
+        # Collect Tk mocks and their callback cycles on the GUI thread before
+        # a later scan worker can trigger Python 3.14 Tcl finalization.
+        self.addCleanup(gc.collect)
         window.withdraw()
         errors = []
 
@@ -292,6 +393,20 @@ class ScopePicker(unittest.TestCase):
             click(buttons, combo)
 
         return self.dialog(lambda: picker.choose_scope(["C:\\", "D:\\"], profiles), simulate)
+
+    def test_cloud_picker_modes(self):
+        for label, mode in (
+            ("Google Drive only", "drive"),
+            ("One folder + Google Drive", "folder-drive"),
+        ):
+
+            def select(buttons, combo, label=label):
+                buttons[label].invoke()
+                buttons["Choose folder…"].invoke()
+
+            self.assertEqual(
+                self.interact(lambda: ["archive:"], select), (mode, "archive:", "all", "local")
+            )
 
     def test_only_profile_is_ready_to_scan(self):
         def select(buttons, combo):

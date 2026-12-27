@@ -13,7 +13,7 @@ from .diagnostics import log
 from .progress import Stopped
 from .storage import VAULT, encode, mkdir, parse, single
 
-LOCAL = {"quarantine", "hardlink", "migrate", "drivefs"}
+LOCAL = {"delete", "quarantine", "hardlink", "migrate", "drivefs"}
 DIRECTORY = {"migrate", "drivefs"}
 
 

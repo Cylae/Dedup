@@ -1,3 +1,3 @@
-"""Dedup — review matching files and make recoverable storage changes."""
+"""Dedup — review matching files and manage local and Drive storage."""
 
-__version__ = "4.0.0"
+__version__ = "4.1.0"

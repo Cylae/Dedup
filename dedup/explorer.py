@@ -70,7 +70,7 @@ def render(data: dict) -> str:
     groups = data["groups"]
     total = len(groups)
     copies = sum(len(group["entries"]) for group in groups)
-    if plan and data.get("command") == "one-click":
+    if plan and data.get("command") in ("plan", "one-click"):
         groups = _decisions(groups, plan["actions"])
     log.info("HTML groups=%d copies=%d", total, copies)
     parts = []

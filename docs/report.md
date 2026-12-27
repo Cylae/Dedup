@@ -19,7 +19,7 @@ The HTML contains a plan summary. The complete saved actions remain in `plan.jso
 and `actions.csv` for one-click reviews.
 
 Choose **In saved plan** to see groups with proposed actions. Expand a group
-to check which copies the plan keeps, links, quarantines or sends to Drive
+to check which copies the plan keeps, links, quarantines, permanently deletes locally or sends to Drive
 Trash. The exported `PlanRole` column records each decision. A blank value
 means the group has no planned action. **Report only** saves `matches.csv`
 without a plan or approval hash.

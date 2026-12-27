@@ -6,6 +6,38 @@ Choose a direct Drive backend and a name at least two characters long.
 An alias, a local backend or a connection string with inline options fails
 validation. The profile must already work without an interactive prompt.
 
+## Choose where to recover space
+
+These commands save separate previews. Replace `gdrive:` with your profile.
+Exclude any custom sync mirrors with `--exclude`. A synchronized folder may
+lose its files when you delete the cloud copy.
+
+```powershell
+python -m dedup one-click --drive 'gdrive:' --strategy drive-duplicates
+python -m dedup one-click --all-drives --drive 'gdrive:' --strategy keep-local
+python -m dedup one-click --all-drives --drive 'gdrive:' --strategy clean-drive
+python -m dedup one-click --all-drives --drive 'gdrive:' --strategy keep-drive
+python -m dedup one-click --all-drives --drive 'gdrive:' --strategy free-local --review
+```
+
+All five modes require matching size and SHA-256. The [strategy table](commands.md#choose-a-strategy)
+explains the differences. With two local copies and three Drive copies,
+`drive-duplicates` proposes two Drive Trash actions. Both `keep-local` and
+`clean-drive` propose three. Only `clean-drive` also handles groups with no
+local match in the same run. Never add comparison rows together.
+
+[Drive Trash still uses storage](https://support.google.com/drive/answer/2375102).
+After checking your backups, review individual items in Drive before permanently
+deleting them. Dedup never empties the Trash. Logical sizes can include items
+that do not count toward your personal quota.
+
+`keep-drive` stages local files for recovery. **`free-local` permanently deletes
+them**, including the last local copy if eligible. It skips files with multiple
+links or additional streams and requests an owner-only Drive listing before
+removal. A shared file may appear in a preview and stop application if ownership
+cannot be established. Verify access and independent backups first. The live
+check cannot prevent a later deletion or loss of account access.
+
 ## Preview a folder
 
 ```powershell

@@ -15,6 +15,9 @@ def main(command, *args):
         print('[{"name":"archive","type":"drive","source":"file"}]')
         return
     if command == "lsjson":
+        if mode == "shared" and "--drive-auth-owner-only=true" in args:
+            print("[]")
+            return
         if mode == "delayed":
             time.sleep(1.25)
         if mode == "timeout":
@@ -29,7 +32,7 @@ def main(command, *args):
             ModTime="2026-02-03T10:00:00Z",
             Hashes={"sha256": "a" * 64},
         )
-        if mode == "match":
+        if mode in ("match", "pair", "shared"):
             row["Hashes"] = {"sha256": hashlib.sha256(b"test").hexdigest()}
         if args[0].endswith(":"):
             if "--recursive" in args:
@@ -37,6 +40,13 @@ def main(command, *args):
             else:
                 row = dict(Path="Photos", IsDir=True, ID="my-directory")
         print("[")
+        if mode == "pair" and not row["IsDir"]:
+            print(
+                json.dumps(
+                    dict(row, ID="second", Path=row["Path"].replace("O'Brien & famille", "Other"))
+                )
+                + ","
+            )
         print(json.dumps(row))
         print("]")
         if mode == "error":

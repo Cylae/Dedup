@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from .filetypes import LABELS
 from .model import Scan
+from .plan import DRIVE_STRATEGIES
 from .progress import size
 
 KEEP = {
@@ -21,13 +22,19 @@ METHODS = {
     "hardlink": "Link local copies",
     "trash": "Google Drive Trash",
     "smart-quarantine": "Link or quarantine",
+    "free-local": "Delete local files · keep Drive",
+    "keep-local": "Trash Drive copies backed up locally",
+    "keep-drive": "Quarantine local copies backed up on Drive",
+    "drive-duplicates": "Trash duplicates within Drive",
+    "clean-drive": "Clean Drive (both Trash options)",
     "smart-trash": "Link and use Drive Trash",
 }
 
 EFFECTS = {
+    "delete": "Permanently removes local files without the Recycle Bin. No undo. Requires an owned Drive copy. Check your backup first.",
     "hardlink": "Hardlinks share all future edits and leave no independent backup.",
     "quarantine": "Quarantine moves local files on the same drive. You can restore them from the journal. Disk space stays in use.",
-    "trash": "Restore trashed files in Google Drive before they expire.",
+    "trash": "Drive Trash still uses quota until permanent deletion. Restore via Google Drive.",
 }
 
 
@@ -66,7 +73,7 @@ def choose_folder():
 def choose_scope(
     roots: list[str], profiles: Callable[[], list[str]], file_type="all", keep="local"
 ) -> tuple[str, str | None, str, str] | None:
-    """Look up rclone profiles only when the user selects the combined scan."""
+    """Look up rclone profiles only when the user selects a Drive scan."""
     with _window() as window:
         from tkinter import BooleanVar, Menu, StringVar, ttk
 
@@ -79,8 +86,10 @@ def choose_scope(
         result = None
 
         def update(*_):
-            mixed = mode.get() == "mixed"
-            start.configure(text="Choose folder…" if mode.get() == "folder" else "Start scan")
+            mixed = mode.get() in ("mixed", "drive", "folder-drive")
+            start.configure(
+                text="Choose folder…" if mode.get() in ("folder", "folder-drive") else "Start scan"
+            )
             if mixed and not profile["values"]:
                 start.configure(state="disabled")
                 profile.set("Looking for Google Drive profiles…")
@@ -107,7 +116,7 @@ def choose_scope(
             nonlocal result
             result = (
                 mode.get(),
-                profile.get() if mode.get() == "mixed" else None,
+                profile.get() if mode.get() in ("mixed", "drive", "folder-drive") else None,
                 ",".join(selected()) or "all",
                 tuple(KEEP)[preference.current()],
             )
@@ -117,9 +126,11 @@ def choose_scope(
             ("folder", "One folder"),
             ("local", "All local drives"),
             ("mixed", "All local drives + Google Drive"),
+            ("folder-drive", "One folder + Google Drive"),
+            ("drive", "Google Drive only"),
         ):
             button = ttk.Radiobutton(panel, text=label, variable=mode, value=key, command=update)
-            if key != "folder" and not roots:
+            if key in ("mixed", "local") and not roots:
                 button.state(["disabled"])
             button.pack(anchor="w", pady=(10, 0))
         profile = ttk.Combobox(panel, width=42, state="disabled")
@@ -205,7 +216,7 @@ def choose_strategy(scan: Scan, comparison: list[dict], keep: str, review: bool)
         table = ttk.Frame(panel)
         table.pack(fill="x")
         for i, label in enumerate(
-            ("Full scan", "Quarantine", "Hardlinks", "Drive Trash", "Logical size")
+            ("Full scan", "Quarantine", "Hardlinks", "Drive Trash", "Delete local", "Logical size")
         ):
             ttk.Label(table, text=label, font="TkHeadingFont").grid(
                 row=0, column=i, sticky="e" if i else "w", padx=6
@@ -218,10 +229,12 @@ def choose_strategy(scan: Scan, comparison: list[dict], keep: str, review: bool)
                 details = "Save the HTML report and matches.csv without creating an approval plan."
                 start.configure(text="Save report")
             else:
-                details = " ".join(text for key, text in EFFECTS.items() if row[key])
+                details = " ".join(text for key, text in EFFECTS.items() if row.get(key))
                 if not row["actions"]:
                     details = "No eligible actions with the suggested copies."
-                if cloud_first and row["quarantine"]:
+                if selected in DRIVE_STRATEGIES:
+                    details += " SHA-256 matches only. Direction takes priority over keep preference."
+                if (cloud_first or selected == "keep-drive") and row["quarantine"]:
                     details += " Quarantine may move the last local copy when Drive is kept."
                 start.configure(text="Review groups…" if manual.get() else "Save preview")
             explanation.configure(text=details)
@@ -237,6 +250,8 @@ def choose_strategy(scan: Scan, comparison: list[dict], keep: str, review: bool)
             window.quit()
 
         for i, key in enumerate(("report-only", *totals), 1):
+            if key in DRIVE_STRATEGIES and not totals[key]["actions"]:
+                continue
             if not stats["drive"] and key in ("trash", "smart-trash"):
                 continue
             label = METHODS.get(key, "Report only")
@@ -247,9 +262,9 @@ def choose_strategy(scan: Scan, comparison: list[dict], keep: str, review: bool)
             )
             if key in totals:
                 row = totals[key]
-                for j, action in enumerate(("quarantine", "hardlink", "trash"), 1):
+                for j, action in enumerate(("quarantine", "hardlink", "trash", "delete"), 1):
                     ttk.Label(table, text=f"{row[action]:,}").grid(row=i, column=j, sticky="e", padx=6)
-                ttk.Label(table, text=size(row["bytes"])).grid(row=i, column=4, sticky="e", padx=6)
+                ttk.Label(table, text=size(row["bytes"])).grid(row=i, column=5, sticky="e", padx=6)
 
         window.update_idletasks()
         width = table.winfo_reqwidth()

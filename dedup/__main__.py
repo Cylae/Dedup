@@ -140,7 +140,7 @@ def parser():
     scope.add_argument(
         "--choose",
         action="store_true",
-        help="Choose a folder, all local drives, or all drives with Google Drive",
+        help="Choose Google Drive, local storage or a combined scan",
     )
     scope.add_argument(
         "--all-drives",
@@ -151,7 +151,7 @@ def parser():
         "--no-open", action="store_true", help="Save the report without opening a browser"
     )
     scan = command("scan", "Find duplicate groups without changing the originals")
-    compare = command("compare", "Compare five cleanup strategies in one scan")
+    compare = command("compare", "Compare cleanup strategies in one scan")
     preview = command("plan", "Review actions and optionally save an approvable plan")
     for p in (scan, compare, preview, quick):
         p.add_argument(
@@ -262,10 +262,10 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
             if choice is None:
                 return None
             mode, args.drive, args.file_type, args.keep = choice
-            if mode == "mixed" and not args.drive:
+            if mode in ("mixed", "drive", "folder-drive") and not args.drive:
                 raise ValueError("Select a Google Drive profile for a combined scan.")
-            args.pick = mode == "folder"
-            args.all_drives = not args.pick
+            args.pick = mode in ("folder", "folder-drive")
+            args.all_drives = mode in ("local", "mixed")
         if args.all_drives:
             if not roots:
                 raise ValueError("No eligible local drives found.")
@@ -298,6 +298,11 @@ def _scan(args, state, saved):
         if not args.paths:
             raise ValueError("No eligible local drives remain after exclusions.")
     remote = drive.normalize(args.drive) if args.drive is not None else None
+    if getattr(args, "strategy", None) in plan.DRIVE_STRATEGIES:
+        if not remote or (
+            args.strategy in ("keep-local", "keep-drive", "free-local") and not args.paths
+        ):
+            raise ValueError("Select Google Drive and, for cross-storage cleanup, local paths.")
     roots = sorted({str(fs.checked(p)) for p in args.paths})
     log.debug(
         "scope roots=%r drive=%r policy=%r jobs=%s cache=%s include_empty=%s allow_peers=%s",

@@ -174,6 +174,26 @@ class Decisions(unittest.TestCase):
         (row,) = actions([group], "trash")
         self.assertEqual(row.target, self.cloud)
 
+    def test_directional_strategies_require_strong_pairs_even_in_mixed_groups(self):
+        weak = group_by_digest([self.a, self.b, self.cloud], "local")
+        for strategy in ("keep-local", "keep-drive", "drive-duplicates", "clean-drive", "free-local"):
+            self.assertEqual(actions(weak, strategy), [])
+        strong = replace(self.cloud, path="archive:strong", identity="strong", sha256=self.a.sha256)
+        groups = group_by_digest([self.a, strong, self.cloud], "drive")
+        (row,) = actions(groups, "keep-local")
+        self.assertEqual((row.target, row.survivor), (strong, self.a))
+        wrong = {row.group: {"keep": strong.path, "targets": [self.a.path]}}
+        with self.assertRaises(ValueError):
+            actions(groups, "keep-local", choices=wrong)
+
+    def test_clean_drive_falls_back_to_one_cloud_survivor(self):
+        cloud = replace(self.cloud, sha256=self.a.sha256)
+        extra = replace(cloud, path="archive:extra", identity="extra")
+        groups = group_by_digest([cloud, extra], "local")
+        self.assertEqual(actions(groups, "clean-drive"), actions(groups, "drive-duplicates"))
+        self.assertEqual(len(actions(groups, "clean-drive")), 1)
+        self.assertFalse(actions(groups, "keep-local"))
+
     def test_match_requires_distinct_identities(self):
         self.assertFalse(matches(self.a, replace(self.a, path="alias")))
         self.assertTrue(matches(self.a, replace(self.cloud, identity="a")))

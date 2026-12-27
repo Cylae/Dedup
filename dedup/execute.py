@@ -81,6 +81,18 @@ def validate(rows: list[Action], policy: Policy, state: Path, allow_peers: bool,
                 raise ValueError("Cannot share data for this pair.")
         elif row.action == "trash" and b.source == "drive":
             continue
+        elif row.action == "delete":
+            if (
+                a.source != "drive"
+                or b.source != "local"
+                or not a.sha256
+                or a.sha256 != b.sha256
+                or b.links != 1
+                or not fs.plain(Path(b.path))
+            ):
+                raise ValueError(
+                    "Deletion requires a verified Drive copy and a plain single-link local file."
+                )
         elif row.action != "quarantine" or b.source != "local" or (b.links > 1 and not allow_peers):
             raise ValueError("Invalid operation or missing peer authorization.")
 
@@ -160,6 +172,8 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
                         if a.source == "local":
                             assert_current(a, Path(a.path))
                             _check_names(Path(a.path), names)
+                        elif row.action == "delete":
+                            client.verify(a, owned=True)
                         else:
                             client.verify(a)
                         _check_names(path, remaining)
@@ -171,4 +185,10 @@ def apply(rows: list[Action], state: Path, policy: Policy, client, *, allow_peer
                             remaining.remove(path)
                             remaining.add(backup)
                             _check_names(backup, remaining)
+                            if row.action == "delete":
+                                # A failed check leaves the staged file recoverable by intent.
+                                assert_current(b, backup, check_links=True)
+                                if not fs.plain(backup):
+                                    raise ValueError("Cannot discard additional file streams.")
+                                fs.discard(backup)
     return {"completed": len(rows), "journal": str(journal.path)}

@@ -15,7 +15,9 @@ from .model import Action, Entry, Group, Scan
 from .scan import Scanner
 from .storage import Policy, combine, encode, policy_from
 
-STRATEGIES = ("quarantine", "hardlink", "trash", "smart-quarantine", "smart-trash")
+BASE_STRATEGIES = ("quarantine", "hardlink", "trash", "smart-quarantine", "smart-trash")
+DRIVE_STRATEGIES = ("keep-local", "keep-drive", "drive-duplicates", "clean-drive", "free-local")
+STRATEGIES = BASE_STRATEGIES + DRIVE_STRATEGIES
 ONE_CLICK_OPTIONS = ("ask", "report-only", *STRATEGIES)
 
 
@@ -41,6 +43,25 @@ def _eligible(a: Entry, b: Entry) -> bool:
         return False
 
 
+def _scope(group: Group, strategy: str) -> tuple[Sequence[Entry], str]:
+    """Restrict both automatic and reviewed decisions before choosing a survivor."""
+    if strategy not in DRIVE_STRATEGIES:
+        return group.entries, strategy
+    local, cloud = [], []
+    for entry in group.entries:
+        if entry.sha256 and entry.covered:
+            (cloud if entry.source == "drive" else local).append(entry)
+    if strategy == "drive-duplicates" or (strategy == "clean-drive" and not local):
+        return cloud, "trash"
+    if not local or not cloud:
+        return (), "trash"
+    if strategy == "free-local":
+        return cloud + local, "delete"
+    if strategy == "keep-drive":
+        return cloud + local, "quarantine"
+    return local + cloud, "trash"
+
+
 def actions(
     groups: Sequence[Group],
     strategy: str,
@@ -54,7 +75,10 @@ def actions(
         raise ValueError("Unknown cleanup strategy.")
     plan = []
     for group in progress.track("Planning", groups, "groups") if progress else groups:
-        members: Sequence[Entry] = group.entries
+        members, method = _scope(group, strategy)
+        if len(members) < 2:
+            continue
+        required_source = members[0].source
         if choices is not None:
             choice = choices.get(group.id)
             if choice is None:
@@ -88,6 +112,8 @@ def actions(
 
         for batch in batches:
             survivor = batch[0]
+            if strategy in DRIVE_STRATEGIES and survivor.source != required_source:
+                raise ValueError("Selected survivor conflicts with the Drive strategy.")
             capacity = 1023 - survivor.links
             for index, target in enumerate(batch[1:]):
                 if progress and index % 64 == 0:
@@ -95,7 +121,7 @@ def actions(
                 if target.protected or not target.covered or not matches(survivor, target):
                     continue
                 if target.source == "drive":
-                    if strategy not in ("trash", "smart-trash"):
+                    if method not in ("trash", "smart-trash"):
                         continue
                     action = "trash"
                 elif (
@@ -105,9 +131,9 @@ def actions(
                 ):
                     action = "hardlink"
                     capacity -= 1
-                elif strategy in ("quarantine", "smart-quarantine") and (
-                    target.links == 1 or allow_peers
-                ):
+                elif method == "delete" and target.links == 1 and fs.plain(Path(target.path)):
+                    action = "delete"
+                elif method in ("quarantine", "smart-quarantine") and (target.links == 1 or allow_peers):
                     action = "quarantine"
                 else:
                     continue
@@ -153,8 +179,10 @@ def _link_checks(groups, progress=None):
 
 
 def compare(groups: list[Group], *, allow_peers=False, progress=None) -> list[dict]:
+    strategies = STRATEGIES if any(g.kind != "local" for g in groups) else BASE_STRATEGIES
     result: list[dict] = [
-        dict(strategy=s, actions=0, bytes=0, quarantine=0, hardlink=0, trash=0) for s in STRATEGIES
+        dict(strategy=s, actions=0, bytes=0, quarantine=0, hardlink=0, trash=0, delete=0)
+        for s in strategies
     ]
     if progress:
         progress.start("Comparing", {"": len(groups)}, "groups")
@@ -181,8 +209,14 @@ def review(groups, strategy, allow_peers, ask=input, show=print):
     """Persist explicit path choices so a re-scan cannot substitute a different target."""
     choices: dict[str, dict] = {}
     for index, group in enumerate(groups, 1):
-        show(f"\nGroup {index}/{len(groups)} · {group.evidence} · {group.entries[0].size:,} bytes each")
-        for n, entry in enumerate(group.entries, 1):
+        entries, _ = _scope(group, strategy)
+        if len(entries) < 2:
+            continue
+        if strategy in DRIVE_STRATEGIES:
+            show(f"Keep a {entries[0].source} copy. Only SHA-256 matches are shown.")
+        evidence = "sha256" if strategy in DRIVE_STRATEGIES else group.evidence
+        show(f"\nGroup {index}/{len(groups)} · {evidence} · {entries[0].size:,} bytes each")
+        for n, entry in enumerate(entries, 1):
             flags = ["suggested"] if n == 1 else []
             if entry.protected:
                 flags.append("protected")
@@ -206,17 +240,20 @@ def review(groups, strategy, allow_peers, ask=input, show=print):
                     not numbers
                     or len(numbers) != len(set(numbers))
                     or min(numbers) < 0
-                    or max(numbers) >= len(group.entries)
+                    or max(numbers) >= len(entries)
                 ):
                     raise ValueError
             except ValueError:
                 show("Use different copy numbers from this group.")
                 continue
-            keep = group.entries[numbers[0]].path
+            if strategy in DRIVE_STRATEGIES and entries[numbers[0]].source != entries[0].source:
+                show("Choose a survivor on the required side.")
+                continue
+            keep = entries[numbers[0]].path
             targets = (
-                [group.entries[n].path for n in numbers[1:]]
+                [entries[n].path for n in numbers[1:]]
                 if len(numbers) > 1
-                else [e.path for e in group.entries if e.path != keep]
+                else [e.path for e in entries if e.path != keep]
             )
             decision = {group.id: {"keep": keep, "targets": targets}}
             rows = actions([group], strategy, choices=decision, allow_peers=allow_peers)

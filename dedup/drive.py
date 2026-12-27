@@ -348,7 +348,7 @@ class Drive:
             self.warnings.append(f"Skipped {skipped} ambiguous or incomplete Drive records in {root}.")
         return entries
 
-    def verify(self, entry: Entry) -> None:
+    def verify(self, entry: Entry, *, owned=False) -> None:
         path = normalize(entry.path)
         name, relative = path.split(":", 1)
         if entry.source != "drive" or path != entry.path or not relative:
@@ -364,6 +364,13 @@ class Drive:
             found = [r for r in rows if r.get("Path") == leaf]
             if len(found) != 1 or found[0].get("IsDir") is not directory:
                 raise ValueError(f"Missing or ambiguous Drive path {path}.")
+        if owned:
+            # Keep the unfiltered ambiguity check above. A shared file can
+            # disappear when its owner revokes access.
+            rows = self._list(folder, "--max-depth", "1", "--drive-auth-owner-only=true", *_HASHES)
+            owned_rows = [r for r in rows if r.get("Path") == leaf]
+            if len(owned_rows) != 1 or owned_rows[0] != found[0]:
+                raise ValueError(f"Drive ownership could not be verified: {path}")
         try:
             actual = _entry(path, found[0])
         except (KeyError, TypeError, ValueError) as exc:

@@ -99,7 +99,7 @@ def restore(
     rows = [
         r
         for r in reversed(read(path))
-        if r["action"] in LOCAL and (r["action"] != "hardlink" or r["phase"] == "intent")
+        if r["action"] in LOCAL and (r["action"] not in ("hardlink", "delete") or r["phase"] == "intent")
     ]
     if ids is not None:
         if not ids or len(set(ids)) != len(ids) or not set(ids) <= {r["id"] for r in rows}:
