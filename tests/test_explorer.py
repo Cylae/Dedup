@@ -316,3 +316,102 @@ class ExplorerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertEqual(result.stdout, b"error displayed")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is optional for testing the offline script")
+    def test_phone_dashboard_in_dom(self):
+        entry = asdict(Entry("DCIM/Camera/a.jpg", 100, 0, "id1", source="phone", sha256="a" * 64))
+        local = dict(entry, path="C:\\Backup\\a.jpg", identity="id2", source="local")
+        dup = dict(entry, path="Download/a-dup.jpg", identity="id3", source="phone")
+        data = dict(
+            command="one-click",
+            groups=[
+                dict(
+                    id="g-mixed", kind="mixed", evidence="sha256", potential=100, entries=[local, entry]
+                ),
+                dict(id="g-phone", kind="phone", evidence="sha256", potential=100, entries=[entry, dup]),
+            ],
+            warnings=[],
+            stats=dict(indexed=3, skipped=0),
+            scope=dict(roots=["C:\\Backup", "C:\\CrossDevice\\Pixel\\storage"], drive=None),
+            phone=dict(
+                name="Pixel",
+                mode="link",
+                root="C:\\CrossDevice\\Pixel\\storage",
+                files=5,
+                bytes=500,
+                categories=[dict(type="image", files=5, bytes=500)],
+                folders=[
+                    dict(path="DCIM/Camera", files=3, bytes=300),
+                    dict(path="Download", files=2, bytes=200),
+                ],
+                largest=[dict(path="DCIM/Camera/a.jpg", bytes=100)],
+                coverage=dict(
+                    compared=True,
+                    internal_duplicate_files=1,
+                    internal_duplicate_bytes=100,
+                    backed_up_files=1,
+                    backed_up_bytes=100,
+                    unbacked_files=4,
+                    unbacked_bytes=400,
+                ),
+            ),
+        )
+        page = render(data)
+        ids = re.findall(r' id="([^"]+)"', page)
+        self.assertEqual(len(ids), len(set(ids)))
+        script = page.split("<script>")[1].split("</script>")[0]
+        payload = page.split('id="scan">')[1].split("</script>")[0]
+        source = f"const ids = {json.dumps(ids)}, json = {json.dumps(payload)};\n"
+        fixture = """
+        const assert = require("node:assert/strict");
+        console.debug = () => {};
+        class Element {
+          children = []; attrs = {}; value = "";
+          setAttribute(k,v) { this.attrs[k] = String(v) }
+          getAttribute(k) { return this.attrs[k] }
+          append(...kids) {
+            for (const kid of kids) { kid.remove(); this.children.push(kid); kid.parent = this }
+          }
+          replaceChildren(...kids) { this.children = []; this.append(...kids) }
+          get lastChild() { return this.children.at(-1) }
+          remove() {
+            if (this.parent) this.parent.children = this.parent.children.filter(k => k !== this);
+          }
+          scrollIntoView() {} querySelector() {return this} focus() {}
+        }
+        const elements = Object.fromEntries(ids.map(id => [id,new Element()]));
+        const document = {getElementById:id => elements[id], createElement:() => new Element(),
+                          querySelectorAll:() => [], createElementNS:() => new Element()};
+        elements.scan.textContent = json;
+        elements.sort.value = "potential";
+        """
+        checks = """
+        ready.then(() => {
+          assert.equal(elements["phone-inventory"].hidden, false);
+          assert.equal(elements["phone-coverage"].hidden, false);
+          assert.equal(elements["phone-coverage"].children.length, 3);
+          assert.equal(elements["phone-folders"].children.length, 2);
+          assert.equal(elements["phone-backed-filter"].hidden, false);
+          assert.equal(matches.length, 2);
+          locationFilter.value = "phone-backed";
+          locationFilter.onchange();
+          assert.equal(matches.length, 1);
+          assert.equal(matches[0].id, "g-mixed");
+          locationFilter.value = "with-phone";
+          locationFilter.onchange();
+          assert.equal(matches.length, 2);
+          locationFilter.value = "phone";
+          locationFilter.onchange();
+          assert.equal(matches.length, 1);
+          assert.equal(matches[0].id, "g-phone");
+          process.stdout.write("phone dom ok");
+        });
+        """
+        result = subprocess.run(
+            [shutil.which("node"), "-"],
+            input=(source + fixture + script + checks).encode(),
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(result.stdout, b"phone dom ok")

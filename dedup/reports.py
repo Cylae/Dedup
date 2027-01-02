@@ -125,14 +125,42 @@ def show(data: dict, *, limit=None):
             f"{stats['potential']:,} potential bytes",
             f"{stats['skipped']:,} skipped",
         )
+        local = "Windows (including phone)" if "phone" in data else "Local"
         terminal.fields(
-            f"Local {stats['local']:,}",
+            f"{local} {stats['local']:,}",
             f"Drive {stats['drive']:,}",
             f"Sampled {stats['samples']:,}",
             f"Hashed {stats['hashed']:,}",
             f"Cache hits {stats['hits']:,}",
         )
-        if stats["potential"] >= 1024:
+        if "phone" in data:
+            phone = data["phone"]
+            print(f"Phone view  {phone['name']}  ·  {phone['files']:,} files  ·  {size(phone['bytes'])}")
+            if phone["mode"] == "link":
+                print("Read-only Windows view. Cached files may be incomplete or out of date.")
+            else:
+                print("Read-only transfer folder. Only files received on this PC are counted.")
+            coverage = phone.get("coverage")
+            if coverage:
+                if coverage["compared"]:
+                    print(
+                        f"  Backed up on PC/Drive  {coverage['backed_up_files']:,} files  "
+                        f"{size(coverage['backed_up_bytes'])}"
+                    )
+                    print(
+                        f"  Only on phone          {coverage['unbacked_files']:,} files  "
+                        f"{size(coverage['unbacked_bytes'])}"
+                    )
+                if coverage["internal_duplicate_files"]:
+                    print(
+                        f"  Duplicate on phone     {coverage['internal_duplicate_files']:,} files  "
+                        f"{size(coverage['internal_duplicate_bytes'])}"
+                    )
+            for item in phone["categories"]:
+                print(f"  {item['type']}  {item['files']:,} files  {size(item['bytes'])}")
+            for folder in phone.get("folders", ())[:5]:
+                print(f"  folder  {folder['path']}  {folder['files']:,} files  {size(folder['bytes'])}")
+        elif stats["potential"] >= 1024:
             print(f"Potential savings  {size(stats['potential'])}")
         for warning in data["warnings"]:
             print(f"Warning  {warning}")
@@ -202,7 +230,7 @@ def _impact(data):
         print(f"  {labels[kind]}  {_count(item['actions'], 'action')}  {size(item['bytes'])} logical")
 
 
-def status(data):
+def status(data, *, limit=None):
     """Keep paths, approval context and recovery IDs visible in text mode."""
     if data.get("cancelled"):
         print("Cancelled. No scan started.")
@@ -211,6 +239,63 @@ def status(data):
         for key, value in data["settings"].items():
             text = ", ".join(value) or "none" if isinstance(value, (tuple, list)) else str(value)
             print(f"  {key.replace('_', ' ').title():<16} {text}")
+    elif "phones" in data:
+        print("Phone Link storage views · Windows may retain offline copies")
+        host = data.get("host")
+        if isinstance(host, dict):
+            link_state = "running" if host.get("phone_link") else "not running"
+            svc_state = "running" if host.get("cross_device") else "not running"
+            print(f"  Windows Phone Link host: {link_state} · CrossDevice service: {svc_state}")
+        for device in data["phones"]:
+            line = f"  {device['name']}  {device['root']}"
+            if "error" in device:
+                print(line)
+                print(f"    Unavailable  {device['error']}")
+                continue
+            if "files" in device:
+                line += f"  ·  {device['files']:,} files  ·  {size(device['bytes'])}"
+                if device.get("latest_mtime_utc"):
+                    line += f"  ·  latest {device['latest_mtime_utc']}"
+                if device.get("skipped"):
+                    line += f"  ·  {device['skipped']:,} skipped"
+            print(line)
+        if not data["phones"]:
+            print("Enable Show mobile device in File Explorer under Windows Mobile devices.")
+        transfers = data.get("transfers") or ()
+        if transfers:
+            print("Detected transfer folders (Bluetooth / Phone Link)")
+            for item in transfers:
+                line = f"  {item['name']} ({item['kind']})  {item['root']}"
+                if "error" in item:
+                    print(line)
+                    print(f"    Unavailable  {item['error']}")
+                    continue
+                if "files" in item:
+                    line += f"  ·  {item['files']:,} files  ·  {size(item['bytes'])}"
+                    if item.get("latest_mtime_utc"):
+                        line += f"  ·  latest {item['latest_mtime_utc']}"
+                print(line)
+    elif data.get("format") == "dedup-phone-backup-1":
+        print("Phone backup preview" if data["dry_run"] else "Phone backup complete")
+        print(f"  Source             {data['phone']['name']} ({data['phone']['root']})")
+        print(f"  Destination        {data['destination']}")
+        label = "To copy" if data["dry_run"] else "Copied"
+        print(f"  {label:<18} {_count(data['copy_files'], 'file')}  {size(data['copy_bytes'])}")
+        print(
+            f"  Already backed up  {_count(data['already_backed_up_files'], 'file')}  "
+            f"{size(data['already_backed_up_bytes'])}"
+        )
+        print(
+            f"  Duplicate on phone {_count(data['duplicate_on_phone_files'], 'file')}  "
+            f"{size(data['duplicate_on_phone_bytes'])}"
+        )
+        if data["skipped"]:
+            print(f"  Skipped            {data['skipped']:,}")
+        for warning in data["warnings"]:
+            print(f"Warning  {warning}")
+        for item in _visible(data["files"], limit, "files"):
+            print(f"  copy  {item['source']}  ({item['bytes']:,} bytes)")
+            print(f"    to  {item['destination']}")
     elif "journals" in data:
         print(f"Recovery journals  {len(data['journals']):,}")
         if "details" not in data:
@@ -235,6 +320,8 @@ def status(data):
         print(f"Recovery items  {len(data['items']):,}")
         for row in data["items"]:
             print(f"  {row['status']:<12} {row['id']}  {row['action']}  {row['source']}")
+            if row["phase"] == "intent":
+                print("    Original operation uncertain (no completion record).")
             for key in ("staged", "destination", "reason"):
                 if key in row:
                     print(f"    {key.title():<12} {row[key]}")
@@ -248,6 +335,10 @@ def status(data):
         print(f"  Data    {data['files']:,} files  {size(data['bytes'])}\n  SHA256  {data['sha256']}")
     elif "completed" in data:
         print(f"Completed  {_count(data['completed'], 'action')}")
+        if data.get("sha256_only"):
+            print("Evidence  SHA-256 only")
+        if "selection" in data:
+            print(f"Selected groups only  {data['selection']}")
         _impact(data)
     if data.get("journal"):
         print(f"Journal   {data['journal']}")

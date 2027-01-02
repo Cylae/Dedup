@@ -102,12 +102,13 @@ def customize(args, saved, state, ask):
             raise ValueError("Choose yes or no.")
         return value.lower() == "yes"
 
+    mobile = getattr(args, "phone", None) is not None or getattr(args, "phone_import", None) is not None
     options: list[tuple[str, str, str, Callable[[str], Any]]] = [
         ("min_size", "Minimum size", "bytes, KB, KiB, MB, MiB, GB or GiB", byte_count),
         ("keep", "Keep preference", ", ".join(POLICIES), str),
         ("jobs", "Local workers", "auto, 1, 2, 3 or 4", jobs),
         ("include_empty", "Include empty files", "yes or no, requires minimum 0", toggle),
-        ("cache", "Refresh hash cache", "yes or no", toggle),
+        *([] if mobile else [("cache", "Refresh hash cache", "yes or no", toggle)]),
         ("protect", "Protect path", "one additional path", str),
         ("exclude", "Exclude path", "one additional path", str),
         ("exclude_ext", "Exclude extension", "one additional extension", str),
@@ -123,7 +124,7 @@ def customize(args, saved, state, ask):
     }
     if args.command == "one-click":
         options.append(("no_open", "Skip browser", "yes or no", toggle))
-    if args.command in ("plan", "one-click"):
+    if args.command in ("plan", "one-click") and not mobile:
         from .plan import ONE_CLICK_OPTIONS, STRATEGIES
 
         strategies = ONE_CLICK_OPTIONS if args.command == "one-click" else STRATEGIES

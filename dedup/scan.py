@@ -18,6 +18,7 @@ from . import catalog, filetypes, media
 from . import filesystem as fs
 from .diagnostics import TRACE, log
 from .model import Entry, Group, Scan
+from .phone import Storage
 from .progress import disk
 from .storage import Policy, encode, locked, publish, read_json
 
@@ -112,7 +113,7 @@ def recheck_duplicates(scan: Scan, keep: str, *, progress=None) -> None:
     for group in progress.track("Rechecking", scan.groups, "groups") if progress else scan.groups:
         remaining = []
         for entry in group.entries:
-            if entry.source == "local":
+            if entry.source in ("local", "phone"):
                 try:
                     assert_current(entry, Path(entry.path), check_links=True)
                 except (OSError, ValueError) as exc:
@@ -136,7 +137,7 @@ def recheck_duplicates(scan: Scan, keep: str, *, progress=None) -> None:
 
 def _read(entry: Entry, quick: bool, cache: dict | None, pinned=None, advance=None):
     path = Path(entry.path)
-    with fs.lease(path, pinned=pinned) as stream:
+    with fs.lease(path, pinned=pinned, phone_read=entry.source == "phone") as stream:
         assert_current(entry, path, check_links=True)
         changed = fs.change_ns(path) if cache is not None and not quick else 0
         key = f"{entry.identity}:{entry.size}:{entry.mtime_ns}:{changed}"
@@ -172,6 +173,8 @@ class Scanner:
         include_empty=False,
         file_type="all",
         sha256_only=False,
+        phone: Storage | None = None,
+        collect_phone: bool = False,
         jobs="auto",
         cache=False,
         progress=None,
@@ -184,6 +187,8 @@ class Scanner:
         self.file_type = filetypes.selection(file_type)
         self.types = set(self.file_type.split(","))
         self.sha256_only = sha256_only
+        self.phone = phone
+        self.collect_phone = collect_phone
         self.jobs = jobs
         self.worker_limit = media.AUTO_LIMIT if jobs == "auto" else jobs
         self.cache = cache
@@ -191,16 +196,20 @@ class Scanner:
         self._reset()
 
     def _reset(self):
+        self.phone_inventory: dict | None = None
+        self.phone_files: list[tuple[int, str]] = []
         self.limits = {}
         self.stats = Counter(
             indexed=0, skipped=0, local=0, drive=0, peers=0, samples=0, hashed=0, hits=0
         )
         self.warnings = []
         self.io_errors: Counter[str] = Counter()
+        self.skipped_paths: set[str] = set()
 
     def _skip(self, path, error):
         code = getattr(error, "winerror", None)
         log.warning("skipped path=%r reason=%r winerror=%s", str(path), error, code)
+        self.skipped_paths.add(str(path))
         if isinstance(error, OSError):
             self.io_errors[disk(str(path))] += 1
         self.stats["skipped"] += 1
@@ -213,11 +222,17 @@ class Scanner:
     def _accept(self, name):
         return self.file_type == "all" or filetypes.classify(name) in self.types
 
+    def _phone_read(self, path: str | Path) -> bool:
+        return self.phone is not None and self.phone.mode == "link" and self.phone.contains(path)
+
+    def _checked(self, path, *, pinned=None):
+        return fs.checked(path, pinned=pinned, phone_read=self._phone_read(path))
+
     def _walk(self, roots, stop=None):
         directories = []
         seen = set()
         for value in roots:
-            root = fs.checked(value)
+            root = self._checked(value)
             log.debug("inventory root=%r", str(root))
             if self.policy.blocked(root, self.state):
                 raise ValueError(f"Excluded scan root: {root}")
@@ -239,7 +254,7 @@ class Scanner:
             blocked = self.policy.child_filter(parent, self.state)
             try:
                 # On Windows the directory listing already contains size and attributes.
-                with os.scandir(fs.checked(parent)) as items:
+                with os.scandir(self._checked(parent)) as items:
                     for index, item in enumerate(items):
                         if stop is not None and stop.is_set():
                             return
@@ -286,6 +301,7 @@ class Scanner:
                 self.policy,
                 include_empty=self.empty,
                 file_type=self.file_type,
+                phone=self.phone,
                 progress=self.progress,
             )
             for batch in batched(walker._walk(paths, stop), 512):
@@ -297,7 +313,7 @@ class Scanner:
                         continue
                 else:
                     break
-            return walker.stats["skipped"], walker.warnings, walker.io_errors
+            return walker.stats["skipped"], walker.warnings, walker.io_errors, walker.skipped_paths
 
         log.info("parallel inventory volumes=%s workers=%d", list(volumes), workers)
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="Inventory") as pool:
@@ -314,9 +330,10 @@ class Scanner:
                     except Empty:
                         continue
                 for future in futures:
-                    skipped, warnings, errors = future.result()
+                    skipped, warnings, errors, skipped_paths = future.result()
                     self.stats["skipped"] += skipped
                     self.io_errors.update(errors)
+                    self.skipped_paths.update(skipped_paths)
                     self.warnings.extend(warnings[: 100 - len(self.warnings)])
             except BaseException:
                 stop.set()
@@ -349,10 +366,12 @@ class Scanner:
                 for paths in batched(siblings, 128):
                     if self.progress:
                         self.progress.checkpoint()
-                    with fs.scan_parents(paths) as pinned:
+                    with fs.scan_parents(
+                        paths, phone_read=bool(paths) and self._phone_read(paths[0])
+                    ) as pinned:
                         for name in paths:
                             try:
-                                metadata[name] = fs.checked(name, pinned=pinned).lstat()
+                                metadata[name] = self._checked(name, pinned=pinned).lstat()
                             except (OSError, ValueError) as exc:
                                 metadata[name] = exc.with_traceback(None)
             for size, name in batch:
@@ -378,7 +397,7 @@ class Scanner:
                 covered = True
                 if st.st_nlink > 1:
                     if os.name == "nt":
-                        names = set(fs.peers(path))
+                        names = set(fs.peers(path, phone_read=self._phone_read(path)))
                     else:
                         for (other,) in db.execute("SELECT path FROM files WHERE size=?", (size,)):
                             if os.path.samestat(st, os.lstat(other)):
@@ -412,6 +431,7 @@ class Scanner:
                     size,
                     st.st_mtime_ns,
                     fs.stat_identity(st),
+                    source="phone" if self.phone and self.phone.contains(path) else "local",
                     peers=tuple(sorted(map(str, names))),
                     links=st.st_nlink,
                     protected=protected,
@@ -547,7 +567,12 @@ class Scanner:
     def _process(self, entries, quick, cache, stack, pools, *, full_pass=False):
         def work(chunk):
             results = []
-            with fs.scan_parents([entry.path for entry in chunk]) as pinned:
+            with fs.scan_parents(
+                [entry.path for entry in chunk],
+                phone_read=bool(chunk)
+                and chunk[0].source == "phone"
+                and self._phone_read(chunk[0].path),
+            ) as pinned:
                 for entry in chunk:
                     if self.progress:
                         self.progress.checkpoint()
@@ -675,6 +700,10 @@ class Scanner:
                 raise ValueError("Invalid hash cache.")
         refreshed = {}
         with self._catalog(roots, client, remote) as (db, evidence), ExitStack() as stack:
+            if self.phone:
+                self.phone_inventory = self.phone.inventory(db, self.progress)
+                if self.collect_phone:
+                    self.phone_files = self.phone.catalog_files(db)
             self.stats["drive"] = len(evidence)
             remote_sizes = catalog.match_sizes(db, evidence)
             log.debug("local inventory ready shared_sizes=%d", len(remote_sizes))

@@ -79,6 +79,41 @@ def check_large_report(root, page, data):
     print("Compressed report, keyboard navigation and batch selection OK")
 
 
+def check_phone_report(root, page, cli):
+    received = root / "Received files"
+    camera = received / "DCIM" / "Camera"
+    camera.mkdir(parents=True)
+    for i, body in enumerate((b"TEST", b"song", b"song", b"one", b"two", b"three")):
+        target = camera / f"track-{i}.mp3" if i < 2 else received / f"track-{i}.mp3"
+        target.write_bytes(body)
+    review = cli("one-click", root / "files", "--phone-import", received, "--no-open")
+    assert "plan" not in review
+    page.goto(Path(review["reports"][0]).as_uri())
+    expect(page.locator("#phone-files")).to_contain_text("6 files")
+    expect(page.locator("#phone-note")).to_contain_text("transfer folder")
+    expect(page.locator("#phone-coverage")).to_contain_text("Backed up")
+    expect(page.locator("#phone-coverage")).to_contain_text("Only on phone")
+    expect(page.locator("#phone-coverage")).to_contain_text("Phone duplicates")
+    expect(page.locator("#phone-folders")).to_contain_text("DCIM/Camera")
+    expect(page.locator("#phone-folders")).to_contain_text("(root)")
+    expect(page.locator("#phone-largest li:visible")).to_have_count(4)
+    page.locator("#phone-files-toggle").press("Enter")
+    expect(page.locator("#phone-largest li:visible")).to_have_count(6)
+    expect(page.locator("#total")).to_have_text("4")
+    page.locator("#location").select_option("with-phone", timeout=2000)
+    expect(page.locator("#total")).to_have_text("2")
+    page.locator("#location").select_option("phone-backed")
+    expect(page.locator("#total")).to_have_text("1")
+    page.locator("#location").select_option("phone")
+    expect(page.locator("#total")).to_have_text("1")
+    expect(page.locator("#selection")).to_be_hidden()
+    expect(page.locator("#compare")).to_be_hidden()
+    for width in (390, 1280):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth") <= width
+    print("Read-only phone review and mixed-location filters OK")
+
+
 def check(root: Path, pw, archive: Path = ROOT / "dist" / "dedup.pyz"):
     shutil.copyfile(archive, root / "dedup.pyz")
     launcher = root / "One-Click.cmd"
@@ -125,6 +160,7 @@ def check(root: Path, pw, archive: Path = ROOT / "dist" / "dedup.pyz"):
         print("width", width, page.evaluate("document.documentElement.scrollWidth"))
         assert page.evaluate("document.documentElement.scrollWidth") <= width
     check_large_report(root, page, data)
+    check_phone_report(root, page, cli)
     browser.close()
     assert not errors, errors
     args = ("apply", data["file"], "--selection", file)

@@ -137,7 +137,7 @@ def _records(path: Path) -> Iterator[dict]:
                     isinstance(row[k], str)
                     for k in ("action", "source", "destination", "identity", "digest")
                 )
-                or row["action"] not in LOCAL | {"trash", "restore"}
+                or row["action"] not in LOCAL | {"trash", "restore", "backup"}
                 or not row["source"]
                 or not row["identity"]
             ):

@@ -171,7 +171,7 @@ class Drive:
         self.skipped = 0
         self._listing: subprocess.Popen | None = None
         self._cancelled = threading.Event()
-        self.exclude = tuple(checked(path, missing=True) for path in exclude)
+        self.exclude = tuple(checked(path, missing=True, phone_read=True) for path in exclude)
         self.warnings: list[str] = []
 
     def cancel_inventory(self):

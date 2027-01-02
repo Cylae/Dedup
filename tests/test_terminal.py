@@ -6,6 +6,7 @@ import os
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from dedup import drive
@@ -253,6 +254,18 @@ class Terminal(Sandbox):
         self.assertIn("restored", result)
         self.assertIn("Journal", result)
         self.assertIn(journal, self.invoke("sessions")[0])
+
+    def test_restore_flags_an_uncertain_original_operation_even_when_ready(self):
+        self.write("first")
+        self.write("second")
+        journal = Path(self.commit_plan(self.preview())["journal"])
+        completed, _ = self.invoke("restore", journal)
+        self.assertNotIn("uncertain", completed)
+        intent, _ = journal.read_bytes().splitlines(keepends=True)
+        journal.write_bytes(intent)
+        preview, _ = self.invoke("restore", journal)
+        self.assertIn("ready", preview)
+        self.assertIn("Original operation uncertain", preview)
 
     def test_migration_and_configuration_text(self):
         self.write("one")

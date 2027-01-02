@@ -12,11 +12,18 @@ Find identical files across local folders and Google Drive. Review a proposed su
 
 ## One-click review
 
+For an Android phone, see [Phone Link and Bluetooth transfers](docs/phone.md).
+Inspect active views and transfer folders, review storage breakdowns and
+backup coverage, or run a verified incremental backup to a local PC folder.
+Phone scans never modify or delete files on the device.
+
 Double-click **[One-Click.cmd](One-Click.cmd)** and choose **All local drives + Google Drive** to compare every eligible Windows drive with one [Google Drive profile](docs/drive.md). Check the drive letters and rclone profile, then select **Start scan**. If several profiles are available, select one first.
 
 For a smaller scan choose **One folder + Google Drive** or **Google Drive only**. To [clean Drive](docs/drive.md#choose-where-to-recover-space), preview **Clean Drive**. It sends copies already on disk to Drive Trash and keeps one Drive copy of each remaining duplicate group. To keep Drive instead, preview local quarantine or explicitly select permanent local deletion. **Permanent local deletion has no undo.**
 
 Choose which copy to keep. Directional modes constrain the survivor location. Protected files are never targeted. Dedup compares copies across all selected sources in one run.
+
+Select **Only match Drive files with SHA-256** or add [`--sha256-only`](docs/drive.md#require-sha-256) to omit Drive records that lack SHA-256 from every strategy.
 
 1. After scanning, compare the action counts and sizes in **Review duplicates**. Choose **Report only** or preview a [cleanup strategy](docs/commands.md#choose-a-strategy). Quarantine keeps recoverable local copies. Hardlinks share future edits. Restore Drive Trash through Google Drive.
 2. To select individual files, tick the group review box before saving the preview. The terminal lets you pick which copies to keep and which to target.
@@ -109,7 +116,9 @@ python -B examples/preview.py
 | Compare strategies | `python -m dedup compare .\Photos .\Backup` |
 | Choose survivors interactively | `python -m dedup plan .\Photos --review --save picks.plan.json` |
 | Include [Google Drive](docs/drive.md) | `python -m dedup scan .\Photos --drive gdrive:Photos` |
-| List [recovery journals](docs/recovery.md) | `python -m dedup sessions` |
+| List [phone views and transfer folders](docs/phone.md) | `python -m dedup phones --details` |
+| Back up unbacked phone files | `python -m dedup phone-backup --phone Pixel D:\PhoneBackup` |
+| Inspect [recovery journals](docs/recovery.md) | `python -m dedup sessions --details` |
 | Inspect [storage capacity](docs/audit.md) | `python -m dedup audit .` |
 | Preview a [verified migration](docs/recovery.md#move-a-directory) | `python -m dedup migrate D:\Photos E:\Photos` |
 | Inspect Drive for desktop caches | `python -m dedup drivefs` |

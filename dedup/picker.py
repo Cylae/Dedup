@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 
+from . import phone
 from .filetypes import LABELS
 from .model import Scan
 from .plan import DRIVE_STRATEGIES
@@ -63,10 +64,17 @@ def _show(window):
     window.mainloop()
 
 
-def choose_folder():
+def choose_folder(initial: str | None = None):
     with _window() as window:
         from tkinter.filedialog import askdirectory
 
+        if initial:
+            return askdirectory(
+                parent=window,
+                title="Dedup — choose a folder to review",
+                mustexist=True,
+                initialdir=initial,
+            )
         return askdirectory(parent=window, title="Dedup — choose a folder to review", mustexist=True)
 
 
@@ -85,40 +93,64 @@ def choose_scope(
         mode = StringVar(window, "folder")
         strong = BooleanVar(window, sha256_only)
         result = None
+        listing = None
 
         def update(*_):
+            nonlocal listing
             mixed = mode.get() in ("mixed", "drive", "folder-drive")
+            mobile = mode.get() in ("phone", "folder-phone")
+            source = "phone" if mobile else "drive"
+            if listing != source:
+                listing = source
+                profile.configure(values=())
+                profile.set("Phone Link storage" if mobile else "Google Drive profile")
             start.configure(
-                text="Choose folder…" if mode.get() in ("folder", "folder-drive") else "Start scan"
+                text="Choose folder…"
+                if mode.get() in ("folder", "folder-drive", "folder-phone", "phone-import")
+                else "Start scan"
             )
-            if mixed and not profile["values"]:
+            if (mixed or mobile) and not profile["values"]:
                 start.configure(state="disabled")
-                profile.set("Looking for Google Drive profiles…")
+                profile.set("Looking for storage…")
                 window.update_idletasks()
                 try:
-                    names = profiles()
+                    names = [item["name"] for item in phone.discover()] if mobile else profiles()
                     if not names:
+                        if mobile:
+                            raise ValueError(
+                                "Enable your phone in File Explorer or choose received files."
+                            )
                         raise ValueError("Configure a Google Drive profile with rclone config first.")
                     profile.configure(values=names)
                     if len(names) == 1:
                         profile.current(0)
                     else:
-                        profile.set("Select a Google Drive profile")
+                        profile.set(
+                            "Select a phone storage view" if mobile else "Select a Google Drive profile"
+                        )
                     status.configure(text="")
                 except (OSError, ValueError) as exc:
-                    profile.set("Google Drive unavailable")
+                    profile.set("Phone storage unavailable" if mobile else "Google Drive unavailable")
                     status.configure(text=str(exc))
-            elif not mixed:
+            elif not (mixed or mobile):
                 status.configure(text="")
+            if mobile and profile["values"]:
+                status.configure(text="Windows may show cached files from a previous connection.")
             strict.configure(state="normal" if mixed else "disabled")
-            profile.configure(state="readonly" if mixed and profile["values"] else "disabled")
-            start.configure(state="disabled" if mixed and profile.current() < 0 else "normal")
+            profile.configure(
+                state="readonly" if (mixed or mobile) and profile["values"] else "disabled"
+            )
+            start.configure(
+                state="disabled" if (mixed or mobile) and profile.current() < 0 else "normal"
+            )
 
         def accept():
             nonlocal result
             result = (
                 mode.get(),
-                profile.get() if mode.get() in ("mixed", "drive", "folder-drive") else None,
+                profile.get()
+                if mode.get() in ("mixed", "drive", "folder-drive", "phone", "folder-phone")
+                else None,
                 ",".join(selected()) or "all",
                 tuple(KEEP)[preference.current()],
                 strong.get(),
@@ -131,17 +163,22 @@ def choose_scope(
             ("mixed", "All local drives + Google Drive"),
             ("folder-drive", "One folder + Google Drive"),
             ("drive", "Google Drive only"),
+            ("phone", "Phone Link · report only"),
+            ("folder-phone", "One folder + Phone Link · report only"),
+            ("phone-import", "Received phone files (Bluetooth) · report only"),
         ):
             button = ttk.Radiobutton(panel, text=label, variable=mode, value=key, command=update)
             if key in ("mixed", "local") and not roots:
                 button.state(["disabled"])
-            button.pack(anchor="w", pady=(10, 0))
+            button.pack(anchor="w", pady=(5, 0))
         profile = ttk.Combobox(panel, width=42, state="disabled")
         profile.set("Google Drive profile")
         profile.pack(fill="x", padx=(22, 0), pady=(6, 0))
         profile.bind("<<ComboboxSelected>>", update)
-        strict = ttk.Checkbutton(panel, text="Only match Drive files with SHA-256", variable=strong, state="disabled")
-        strict.pack(anchor="w", padx=(22,0))
+        strict = ttk.Checkbutton(
+            panel, text="Only match Drive files with SHA-256", variable=strong, state="disabled"
+        )
+        strict.pack(anchor="w", padx=(22, 0))
         status = ttk.Label(panel, foreground="#983500", wraplength=350)
         status.pack(anchor="w")
         disks = "Local drives     " + "   ".join(roots) if roots else "No eligible local drives."

@@ -1,5 +1,22 @@
 # Windows validation report
 
+## Offline Drive review at scale
+
+On January 2, 2027, the [offline review benchmark](development.md#measure-an-offline-drive-review) ran once per workload on Windows with 64-bit Python 3.12.10. Each process generated synthetic rclone metadata and parsed it through the Drive inventory. The same paths, object IDs and SHA-256 values appeared in both workloads. The `unique` workload used a distinct size per content item. The `same` workload used 4,096 bytes for every record.
+
+| Records | Sizes | Verified actions | Scan (s) | Plan (s) | Export (s) | Peak working set (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | unique | 2,000 | 1.301 | 0.049 | 0.072 | 80.8 |
+| 100,000 | same | 2,000 | 1.421 | 0.053 | 0.071 | 92.1 |
+| 1,000,000 | unique | 20,000 | 13.888 | 0.580 | 0.508 | 550.7 |
+| 1,000,000 | same | 20,000 | 14.890 | 0.619 | 0.508 | 676.7 |
+
+The scan includes generating the metadata and grouping matches. Planning includes comparing strategies and preparing a `drive-duplicates` preview. Export covers the compact JSON plan, CSV and compressed HTML. Every run reached its highest recorded working set during the scan. The cumulative peak stayed unchanged after planning and export. At one million records, the same-size workload peaked 126 MiB higher.
+
+Each run verified all expected pairs, action counts and logical bytes after timing. The three saved files agreed on every survivor, target, action and size. The two workloads selected identical paths. Only 4% of records appear in the report, so these figures do not predict the peak for a collection consisting mainly of duplicates. These local measurements exclude network transfer, live Drive requests, browser rendering, action execution, validation of exported files and cleanup.
+
+## Earlier Windows checks
+
 The December 21, 2026 verification covered Dedup 4.0 on Windows with NTFS. All 225 tests passed locally on each of Python 3.12.10, 3.13.17 and 3.14.11 with warnings treated as errors. The test data lived under the project directory. Ruff checked formatting and lint rules, and mypy checked all 25 runtime modules.
 
 The portable build tests compare two archive builds byte for byte and check the member list. An isolated run of the guided workflow used temporary files, hidden Tk dialogs and a simulated browser handoff. The preview identified the correct target, quarantine completed after approval and journal recovery restored the copy. A second set of tests rejects changed plans, edited files and incorrect approvals.

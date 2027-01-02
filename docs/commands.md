@@ -4,6 +4,12 @@ Run `python -m dedup COMMAND --help` from the checkout. The portable form is `py
 
 ## Pick a scope
 
+For a [phone review or verified backup](phone.md), run `python -m dedup phones --details`
+to inspect available Android storage views and local transfer folders. Pass
+`--phone NAME` or `--phone-import FOLDER` to `scan` or `one-click` for a
+read-only review, or use `phone-backup` to copy unbacked phone files into a
+local backup directory on your PC. Phone reviews never create a cleanup plan.
+
 ```powershell
 python -m dedup scan D:\Photos E:\Archive --min-size 0 --protect D:\Photos\Originals
 python -m dedup compare D:\Photos --drive 'gdrive:Photos' --report choices.csv
@@ -122,6 +128,7 @@ Type selection runs before candidate matching and local content reads. It still 
 | `--drive-tps N` | Transaction rate limit for the recursive rclone listing, 1 to 20 per second, default 8. Lower this if the account is throttled. |
 | `--cache` | Read and refresh the local digest cache in the state directory. Drive-only scans leave it untouched. A regular scan without this flag ignores the cache. |
 | `--drive REMOTE` | Add one direct Google Drive profile and optional folder. See [Drive setup](drive.md). |
+| `--sha256-only` | Skip Drive files without SHA-256. [Strict mode](drive.md#require-sha-256) persists in new plans and can also check an older plan at apply time. |
 | `--timeout SECONDS` | Drive listing deadline from 1 through 86400. Default 3600. |
 
 Large previews need temporary space under the state directory or its nearest existing parent. See [storage limits](design.md#state-and-limits). The one-click command always writes its review bundle. With `scan`, `compare` and `plan`, repeat `--report` for distinct, new filenames.
@@ -192,3 +199,23 @@ python -m dedup configure --clear exclude-ext --execute SAVE
 `configure` accepts `--min-size`, `--keep`, `--protect`, `--exclude` and `--exclude-ext`. Supplied list settings replace the corresponding saved lists. Omitted settings persist. Clear individual lists with `--clear protect`, `--clear exclude` or `--clear exclude-ext`. Local paths become absolute when saved. A scan adds its per-run protections and exclusions to saved safeguards. Settings cannot enable execution.
 
 The CLI returns 0 on success, 1 for an operational error, 2 for invalid command syntax and 130 for a cooperative stop or keyboard interrupt outside a journaled batch. An interrupted journaled operation can report a batch error with its journal path. A successful inspection can include warnings, unavailable entries and collisions. Check the returned details.
+
+## Phone discovery and backup
+
+```powershell
+python -m dedup phones
+python -m dedup phones --details
+python -m dedup phone-backup --phone 'Pixel 10 Pro' D:\PhoneBackup
+python -m dedup phone-backup --phone-import "$HOME\Downloads\Phone Link" D:\PhoneBackup --execute BACKUP
+```
+
+| Command | Effect |
+| --- | --- |
+| `phones` | List `CrossDevice\<name>\storage` views and detected local transfer folders without reading files inside phone storage. |
+| `phones --details` | Add file counts, total logical bytes, newest modification time, skipped counts and Windows Phone Link / CrossDevice process status. |
+| `phone-backup` | Preview copying phone files absent from `DESTINATION` (deduplicating internal phone copies and skipping files matched by SHA-256 anywhere in `DESTINATION`). Add `--execute BACKUP` to copy and journal. |
+
+`phone-backup` accepts `--type`, `--min-size`, `--include-empty`, `--exclude`,
+`--exclude-ext`, `--jobs` and terminal display options (`--limit`, `--summary`,
+`--progress`, `--no-keys`). See [Phone Link and Bluetooth transfers](phone.md)
+for safety checks and idempotency guarantees.

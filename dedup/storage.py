@@ -239,7 +239,8 @@ def policy_from(data: dict, *, saved=False) -> Policy:
             else:
                 if saved and not Path(value).is_absolute():
                     raise ValueError("Saved paths must be absolute.")
-                value = str(fs.checked(value, missing=True))
+                # Naming a protection or exclusion grants no write access.
+                value = str(fs.checked(value, missing=True, phone_read=True))
             normalized.add(value)
         result[key] = tuple(sorted(normalized))
     return Policy(data["min_size"], data["keep"], **result)

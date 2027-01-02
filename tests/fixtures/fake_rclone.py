@@ -32,7 +32,7 @@ def main(command, *args):
             ModTime="2026-02-03T10:00:00Z",
             Hashes={"sha256": "a" * 64},
         )
-        if mode in ("match", "pair", "shared"):
+        if mode in ("match", "pair", "shared", "mixed-hashes"):
             row["Hashes"] = {"sha256": hashlib.sha256(b"test").hexdigest()}
         if args[0].endswith(":"):
             if "--recursive" in args:
@@ -40,6 +40,15 @@ def main(command, *args):
             else:
                 row = dict(Path="Photos", IsDir=True, ID="my-directory")
         print("[")
+        if mode == "mixed-hashes" and not row["IsDir"]:
+            notes = dict(
+                row,
+                ID="notes",
+                Path=row["Path"].replace("O'Brien & famille.jpg", "notes.txt"),
+                Size=5,
+                Hashes={"md5": hashlib.md5(b"notes", usedforsecurity=False).hexdigest()},
+            )
+            print(json.dumps(notes) + ",")
         if mode == "pair" and not row["IsDir"]:
             print(
                 json.dumps(

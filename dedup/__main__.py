@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import logging
+import os
 import sqlite3
 import sys
 import threading
@@ -22,6 +23,7 @@ from . import (
     filetypes,
     journal,
     options,
+    phone,
     picker,
     plan,
     progress,
@@ -155,6 +157,16 @@ def parser():
         "--no-open", action="store_true", help="Save the report without opening a browser"
     )
     scan = command("scan", "Find duplicate groups without changing the originals")
+    for p in (quick, scan):
+        source = p.add_mutually_exclusive_group()
+        source.add_argument(
+            "--phone", metavar="NAME", help="Review a storage view from dedup phones (read-only)"
+        )
+        source.add_argument(
+            "--phone-import",
+            metavar="FOLDER",
+            help="Review received Bluetooth or Phone Link files (read-only)",
+        )
     compare = command("compare", "Compare cleanup strategies in one scan")
     preview = command("plan", "Review actions and optionally save an approvable plan")
     for p in (scan, compare, preview, quick):
@@ -169,7 +181,11 @@ def parser():
         )
         p.add_argument("paths", nargs="*", help="Local files or directories")
         p.add_argument("--drive", metavar="REMOTE", help="Configured Drive folder, e.g. gdrive:Photos")
-        p.add_argument("--sha256-only", action="store_true", help="Exclude Drive records without SHA-256 from all matches")
+        p.add_argument(
+            "--sha256-only",
+            action="store_true",
+            help="Exclude Drive records without SHA-256 from all matches",
+        )
         _options(p, quick=p is quick)
         _workers(p)
         options.add_display(p, details=True)
@@ -212,11 +228,68 @@ def parser():
         metavar="JSON",
         help="Limit apply to whole groups exported from this plan's HTML report",
     )
-    apply.add_argument("--sha256-only", action="store_true", help="Refuse the selected batch if any pair relies on MD5 alone")
+    apply.add_argument(
+        "--sha256-only",
+        action="store_true",
+        help="Refuse the selected batch if any pair relies on MD5 alone",
+    )
     _workers(apply)
     options.add_display(apply, details=True)
+    phones_cmd = command("phones", "List Android storage views available through Windows File Explorer")
+    phones_cmd.add_argument(
+        "--details",
+        action="store_true",
+        help="Inspect file counts, sizes, transfer folders and Windows Phone Link status",
+    )
+    backup_cmd = command(
+        "phone-backup",
+        "Copy verified phone files not yet present in a local backup folder",
+        "BACKUP",
+    )
+    backup_src = backup_cmd.add_mutually_exclusive_group(required=True)
+    backup_src.add_argument("--phone", metavar="NAME", help="Phone Link storage view from dedup phones")
+    backup_src.add_argument(
+        "--phone-import", metavar="FOLDER", help="Received Bluetooth or Phone Link transfer folder"
+    )
+    backup_cmd.add_argument("destination", help="Local backup directory on this PC")
+    backup_cmd.add_argument(
+        "--type",
+        "--file-type",
+        dest="file_type",
+        default="all",
+        type=filetypes.selection,
+        metavar="TYPES",
+        help="File families, e.g. video,image. Choices: " + ", ".join(filetypes.LABELS),
+    )
+    backup_cmd.add_argument(
+        "--min-size",
+        type=options.byte_count,
+        metavar="SIZE",
+        help="Minimum bytes or size such as 2MiB (default 0 with fresh settings)",
+    )
+    backup_cmd.add_argument(
+        "--exclude", action="append", metavar="PATH", help="Skip a local tree (repeatable)"
+    )
+    backup_cmd.add_argument(
+        "--exclude-ext", action="append", metavar="EXT", help="Skip a suffix (repeatable)"
+    )
+    backup_cmd.add_argument(
+        "--include-empty", action="store_true", help="Include empty files if minimum size is 0"
+    )
+    backup_cmd.add_argument(
+        "--jobs",
+        type=options.jobs,
+        choices=options.JOBS,
+        default="auto",
+        help="Per-volume detection (up to 8 local workers) or a fixed total. Use 1 for serial inventories",
+    )
+    options.add_display(backup_cmd, details=True)
     sessions = command("sessions", "List local recovery journals")
-    sessions.add_argument("--details", action="store_true", help="Validate journals and count completed, uncertain and recovery candidate operations")
+    sessions.add_argument(
+        "--details",
+        action="store_true",
+        help="Validate journals and count completed, uncertain and recovery candidate operations",
+    )
     recover = command("restore", "Verify staged files and preview or execute recovery", "RESTORE")
     recover.add_argument("journal")
     recover.add_argument("--id", action="append", help="Select one operation ID (repeatable)")
@@ -255,9 +328,12 @@ def _changes(args):
 
 def _one_click_scope(args, state, saved) -> list[str] | None:
     """Resolve the scope once, before customization. None means the user cancelled."""
+    mobile = args.phone is not None or args.phone_import is not None
     if args.strategy is None:
         args.strategy = "ask" if args.choose else "quarantine"
-    if (args.pick or args.choose) and (args.paths or args.drive is not None):
+        if mobile:
+            args.strategy = "report-only"
+    if (args.pick or args.choose) and (args.paths or args.drive is not None or mobile):
         raise ValueError("Use either the picker or explicit scan paths.")
     if args.all_drives and args.paths:
         raise ValueError("Use either --all-drives or explicit local paths.")
@@ -273,7 +349,28 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
             choice = picker.choose_scope(roots, profiles, args.file_type, policy.keep, args.sha256_only)
             if choice is None:
                 return None
-            mode, args.drive, args.file_type, args.keep, args.sha256_only = choice
+            mode, source, args.file_type, args.keep, args.sha256_only = choice
+            if mode in ("phone", "folder-phone", "phone-import"):
+                if args.strategy == "ask":
+                    args.strategy = "report-only"
+                if mode == "phone-import":
+                    transfers = phone.discover_transfers()
+                    args.phone_import = (
+                        _choose_folder(transfers[0]["root"]) if transfers else _choose_folder()
+                    )
+                    if not args.phone_import:
+                        return None
+                else:
+                    if not source:
+                        raise ValueError("Select a phone storage view.")
+                    args.phone = source
+                    if mode == "folder-phone":
+                        folder = _choose_folder()
+                        if not folder:
+                            return None
+                        args.paths = [folder]
+                return []
+            args.drive = source
             if mode in ("mixed", "drive", "folder-drive") and not args.drive:
                 raise ValueError("Select a Google Drive profile for a combined scan.")
             args.pick = mode in ("folder", "folder-drive")
@@ -288,7 +385,7 @@ def _one_click_scope(args, state, saved) -> list[str] | None:
         if not folder:
             return None
         args.paths = [folder]
-    elif not args.paths and args.drive is None:
+    elif not args.paths and args.drive is None and not mobile:
         args.paths = ["."]
     return []
 
@@ -298,10 +395,26 @@ def _scan(args, state, saved):
     skipped_drives = _one_click_scope(args, state, saved) if quick else []
     if skipped_drives is None:
         return {"cancelled": True}
+    mobile = None
+    if getattr(args, "phone", None) is not None:
+        mobile = phone.Storage.select(args.phone)
+    elif getattr(args, "phone_import", None) is not None:
+        mobile = phone.Storage.received(args.phone_import)
+    if mobile:
+        if state.is_relative_to(mobile.root):
+            raise ValueError("Keep state outside phone storage and transfer folders.")
+        args.paths = [*args.paths, str(mobile.root)]
     if quick and args.min_size is None and not (state / "settings.json").exists():
         args.min_size = 0
     if args.customize and not options.customize(args, saved, state, _ask):
         return {"cancelled": True}
+    if mobile:
+        if args.cache or (quick and (args.strategy != "report-only" or args.review)):
+            raise ValueError(
+                "Phone reviews are report-only. Remove the cleanup, review or cache option."
+            )
+        if args.drive is not None:
+            args.sha256_only = True
     if quick and args.strategy == "report-only" and args.review:
         raise ValueError("Group review requires a plan. Remove --review or choose another strategy.")
     policy = combine(saved, _changes(args))
@@ -315,7 +428,19 @@ def _scan(args, state, saved):
             args.strategy in ("keep-local", "keep-drive", "free-local") and not args.paths
         ):
             raise ValueError("Select Google Drive and, for cross-storage cleanup, local paths.")
-    roots = sorted({str(fs.checked(p)) for p in args.paths})
+    roots = sorted(
+        {
+            str(
+                fs.checked(
+                    p,
+                    phone_read=mobile is not None
+                    and mobile.mode == "link"
+                    and mobile.contains(os.path.abspath(p)),
+                )
+            )
+            for p in args.paths
+        }
+    )
     log.debug(
         "scope roots=%r drive=%r policy=%r jobs=%s cache=%s include_empty=%s allow_peers=%s",
         roots,
@@ -339,6 +464,8 @@ def _scan(args, state, saved):
             if save.suffix.lower() != ".json":
                 raise ValueError("Use a .json filename for a saved plan.")
     files = outputs + ([save] if save else [])
+    if mobile and any(mobile.contains(p) for p in files):
+        raise ValueError("Save reports outside phone storage and transfer folders.")
     if len(set(files)) != len(files) or any(p.exists() for p in files):
         raise ValueError("Each output needs a distinct new file path.")
     if any(p.suffix.lower() not in (".csv", ".html", ".json") for p in outputs):
@@ -355,7 +482,7 @@ def _scan(args, state, saved):
             if remote
             else None
         )
-        scan = Scanner(
+        scanner = Scanner(
             state,
             policy,
             jobs=args.jobs,
@@ -363,19 +490,31 @@ def _scan(args, state, saved):
             file_type=args.file_type,
             cache=args.cache,
             sha256_only=args.sha256_only,
+            phone=mobile,
             progress=meter,
-        ).run(roots, remote=remote, client=client)
+        )
+        scan = scanner.run(roots, remote=remote, client=client)
         if skipped_drives:
             log.warning("skipped drives=%r", skipped_drives)
             scan.stats["skipped"] += len(skipped_drives)
             scan.warnings = (skipped_drives + scan.warnings)[:100]
         compare = args.command == "compare" or any(p.suffix.lower() == ".html" for p in outputs)
-        if compare:
+        if compare or mobile:
             recheck_duplicates(scan, policy.keep, progress=meter)
         log.info("scan stats=%s comparison=%s", scan.stats, compare)
         data = reports.summary(
-            scan, args.command, allow_peers=args.allow_peers, comparison=compare, progress=meter
+            scan,
+            args.command,
+            allow_peers=args.allow_peers,
+            comparison=compare and not mobile,
+            progress=meter,
         )
+        if mobile and scanner.phone_inventory is not None:
+            compared = bool(remote) or any(not mobile.contains(r) for r in roots)
+            data["phone"] = mobile.summarize_coverage(
+                scanner.phone_inventory, scan.groups, compared=compared
+            )
+            data["scope"] = {"roots": roots, "drive": remote}
         if meter:
             meter.checkpoint()
         if args.sha256_only:
@@ -474,6 +613,10 @@ def _ask(prompt):
 
 def dispatch(args, stack):
     state = fs.checked(args.state, missing=True)
+    if getattr(args, "phone_import", None) is not None and state.is_relative_to(
+        fs.checked(args.phone_import)
+    ):
+        raise ValueError("Keep state outside phone transfer folders.")
     if not state.name or (state.exists() and not state.is_dir()):
         raise ValueError("Choose a dedicated state directory.")
     if getattr(args, "exclude", None):
@@ -499,6 +642,53 @@ def dispatch(args, stack):
         stack.enter_context(diagnostics.session(state, cmd, args.log_level, live))
         if cmd in ("scan", "compare", "plan", "one-click"):
             return _scan(args, state, saved)
+        if cmd == "phones":
+            phones_list = phone.discover()
+            transfers_list = phone.discover_transfers()
+            result: dict = {"phones": phones_list, "transfers": transfers_list}
+            if args.details:
+                result["host"] = phone.host_status()
+                for item in phones_list:
+                    try:
+                        item.update(phone.inspect_root(Path(item["root"]), phone_read=True))
+                    except (OSError, ValueError) as exc:
+                        item["error"] = str(exc)
+                for item in transfers_list:
+                    try:
+                        item.update(phone.inspect_root(Path(item["root"]), phone_read=False))
+                    except (OSError, ValueError) as exc:
+                        item["error"] = str(exc)
+            return result
+        if cmd == "phone-backup":
+            mobile = (
+                phone.Storage.select(args.phone)
+                if args.phone is not None
+                else phone.Storage.received(args.phone_import)
+            )
+            if state.is_relative_to(mobile.root):
+                raise ValueError("Keep state outside phone storage and transfer folders.")
+            if args.min_size is None and not (state / "settings.json").exists():
+                args.min_size = 0
+            policy = combine(
+                saved,
+                {
+                    "min_size": args.min_size,
+                    "exclude": args.exclude,
+                    "exclude_ext": args.exclude_ext,
+                },
+            )
+            with progress.display(args) as meter:
+                return phone.backup(
+                    mobile,
+                    args.destination,
+                    state,
+                    policy,
+                    include_empty=args.include_empty,
+                    file_type=args.file_type,
+                    jobs=args.jobs,
+                    execute=live,
+                    progress=meter,
+                )
         if cmd == "configure":
             changes = _changes(args)
             for key in args.clear:
@@ -528,7 +718,9 @@ def dispatch(args, stack):
                     if {row.group for row in rows} != selected:
                         raise ValueError("Selection includes a group with no planned action.")
                 if args.sha256_only and any(not (r.survivor.sha256 and r.target.sha256) for r in rows):
-                    raise ValueError("Selected actions rely on MD5. Create a new plan with --sha256-only.")
+                    raise ValueError(
+                        "Selected actions rely on MD5. Create a new plan with --sha256-only."
+                    )
                 if live:
                     result = execute.apply(
                         rows, state, policy, client, allow_peers=data["allow_peers"], progress=meter
@@ -546,7 +738,11 @@ def dispatch(args, stack):
                 return result
         if cmd == "sessions":
             directory = fs.checked(state / "sessions", missing=True)
-            paths = sorted(directory.glob("*.jsonl"), reverse=True)
+            # glob() silently treats inaccessible directories as empty.
+            try:
+                paths = sorted((p for p in directory.iterdir() if p.match("*.jsonl")), reverse=True)
+            except FileNotFoundError:
+                paths = []
             result = {"journals": list(map(str, paths))}
             if args.details:
                 details = []
@@ -604,7 +800,12 @@ def main(argv=None):
             elif not args.json and args.command == "audit":
                 print(audit.to_text(data))
             elif not args.json:
-                reports.status(data)
+                reports.status(
+                    data,
+                    limit=(0 if args.summary else args.limit)
+                    if args.command == "phone-backup"
+                    else None,
+                )
             else:
                 print(encode(data, pretty=True).decode())
             if args.command == "one-click" and not args.no_open and data.get("reports"):

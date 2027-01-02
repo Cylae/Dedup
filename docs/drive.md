@@ -79,6 +79,25 @@ may match a copy by size and MD5. A conflicting SHA-256 disqualifies that
 fallback. Keep important originals independently backed up. Plans and reports
 can include private paths and Drive object IDs.
 
+## Require SHA-256
+
+Enable **Only match Drive files with SHA-256** in the launcher or use
+`--sha256-only` for a scan, comparison, plan or one-click review. This omits
+Drive entries without SHA-256 before grouping and reports the skipped count.
+The saved plan records the requirement and automatically repeats it on
+every rebuild. The five directional modes already require SHA-256 pairs.
+
+```powershell
+python -m dedup plan --drive 'gdrive:Photos' --strategy trash --sha256-only --save photos.plan.json
+python -m dedup apply photos.plan.json
+```
+
+For an older plan, `apply PLAN --sha256-only` rebuilds the original plan and
+rejects the requested batch if any pair relies on MD5 alone. With
+`--selection FILE`, the extra check covers just the selected actions.
+Repeat the flag during execution to enforce it on an older plan. The
+extra check alone does not change the approval hash.
+
 ## What a live request does
 
 The executor checks the current backend and lists each component of the

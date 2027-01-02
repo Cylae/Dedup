@@ -161,7 +161,9 @@ class CombinedReview(Sandbox):
     def test_drive_only_from_launcher_and_verified_trash(self):
         os.environ["DEDUP_DRIVE_FIXTURE"] = "pair"
         self.discover.return_value = ([], ["unavailable"])
-        with patch.object(picker, "choose_scope", return_value=("drive", "archive:", "all", "local", False)):
+        with patch.object(
+            picker, "choose_scope", return_value=("drive", "archive:", "all", "local", False)
+        ):
             data = self.cli("one-click", "--choose", "--strategy", "drive-duplicates")
         self.assertEqual(data["plan"]["roots"], [])
         self.assertEqual(data["stats"]["local"], 0)
@@ -200,6 +202,62 @@ class CombinedReview(Sandbox):
             self.assertEqual(row["survivor"]["source"], "local")
             self.assertEqual(row["target"]["source"], "drive")
         self.assertEqual(self.commit_plan(result)["completed"], 2)
+
+    def test_strict_plan_reports_its_evidence_after_apply_without_repeating_the_flag(self):
+        self.write("original.txt", b"test")
+        result = self.preview("--strategy", "trash", "--drive", "archive:", "--sha256-only")
+        checked = self.cli("apply", result["file"])
+        self.assertTrue(checked["sha256_only"])
+        self.assertEqual(checked["approval"], result["approval"])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            status = main(
+                ["apply", result["file"], "--execute", result["approval"], "--state", str(self.state)]
+            )
+        self.assertEqual(status, 0, err.getvalue())
+        self.assertIn("Completed  1 action", out.getvalue())
+        self.assertIn("SHA-256 only", out.getvalue())
+
+    def test_strict_preview_skips_md5_only_matches_before_rebuilding_a_legacy_strategy(self):
+        os.environ["DEDUP_DRIVE_FIXTURE"] = "mixed-hashes"
+        original = self.write("original.txt", b"test")
+        self.write("notes.txt", b"notes")
+        args = ("--strategy", "trash", "--drive", "archive:")
+        legacy = self.preview(*args, name="legacy.json")
+        self.assertEqual(len(legacy["plan"]["actions"]), 2)
+        strict = self.preview(*args, "--sha256-only")
+        self.assertEqual(strict["stats"]["skipped"], 1)
+        self.assertIn("without SHA-256", strict["warnings"][0])
+        (row,) = strict["plan"]["actions"]
+        self.assertEqual(row["survivor"]["path"], str(original))
+        self.assertEqual(self.cli("apply", strict["file"])["plan"], strict["plan"])
+
+    def test_strict_apply_checks_only_the_separately_approved_selection(self):
+        os.environ["DEDUP_DRIVE_FIXTURE"] = "mixed-hashes"
+        self.write("original.txt", b"test")
+        self.write("notes.txt", b"notes")
+        legacy = self.preview("--strategy", "trash", "--drive", "archive:")
+        args = ("apply", legacy["file"], "--sha256-only")
+        self.assertIn("MD5", self.cli(*args, error=True))
+        self.assertIn("MD5", self.cli(*args, "--execute", legacy["approval"], error=True))
+        groups = {g["evidence"]: g["id"] for g in legacy["groups"]}
+        selection = self.root / "selection.json"
+        args += ("--selection", str(selection))
+        for evidence in ("md5", "sha256"):
+            subset = dict(format="dedup-selection-1", plan=legacy["approval"], groups=[groups[evidence]])
+            selection.write_text(json.dumps(subset), encoding="utf-8")
+            if evidence == "md5":
+                self.assertIn("MD5", self.cli(*args, error=True))
+        checked = self.cli(*args)
+        self.assertNotEqual(checked["approval"], legacy["approval"])
+        self.assertIn("Approval", self.cli(*args, "--execute", legacy["approval"], error=True))
+        self.assertEqual(self.cli("sessions")["journals"], [])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            status = main([*args, "--execute", checked["approval"], "--state", str(self.state)])
+        self.assertEqual(status, 0, err.getvalue())
+        self.assertIn("Completed  1 action", out.getvalue())
+        self.assertIn(str(selection), out.getvalue())
 
     def test_inverse_quarantine_and_restore(self):
         local = self.write("test", b"test")
@@ -499,12 +557,15 @@ class ScopePicker(unittest.TestCase):
 
     def test_sha256_switch_available_for_drive(self):
         def select(buttons, combo):
-            toggle = next(w for w in combo.master.winfo_children() if w.winfo_class()=="TCheckbutton")
+            toggle = next(w for w in combo.master.winfo_children() if w.winfo_class() == "TCheckbutton")
             self.assertTrue(toggle.instate(["disabled"]))
             buttons["Google Drive only"].invoke()
             toggle.invoke()
             buttons["Choose folder…"].invoke()
-        self.assertEqual(self.interact(lambda:["archive:"], select), ("drive","archive:","all","local",True))
+
+        self.assertEqual(
+            self.interact(lambda: ["archive:"], select), ("drive", "archive:", "all", "local", True)
+        )
 
     def test_multiple_file_families(self):
         def select(buttons, combo):
@@ -518,7 +579,9 @@ class ScopePicker(unittest.TestCase):
             frame.winfo_children()[0].current(3)
             buttons["Choose folder…"].invoke()
 
-        self.assertEqual(self.interact(lambda: [], select), ("folder", None, "video,text", "newest", False))
+        self.assertEqual(
+            self.interact(lambda: [], select), ("folder", None, "video,text", "newest", False)
+        )
 
     def test_multiple_profiles_require_explicit_selection(self):
         profiles = Mock(return_value=["account one:", "account two:"])
@@ -532,7 +595,9 @@ class ScopePicker(unittest.TestCase):
             combo.event_generate("<<ComboboxSelected>>")
             start.invoke()
 
-        self.assertEqual(self.interact(profiles, select), ("mixed", "account two:", "all", "local", False))
+        self.assertEqual(
+            self.interact(profiles, select), ("mixed", "account two:", "all", "local", False)
+        )
 
     def test_missing_profile_blocks_combined_scan_but_allows_local_choice(self):
         def select(buttons, combo):

@@ -1,8 +1,11 @@
 """Large input, cache, metadata and storage scheduling regressions."""
 
+import json
 import os
 import random
 import sqlite3
+import subprocess
+import sys
 import unittest
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -13,10 +16,31 @@ from dedup import catalog, media
 from dedup.model import Entry
 from dedup.scan import Scanner
 from dedup.storage import Policy
-from tests.support import Sandbox
+from tests.support import ROOT, Sandbox
 
 
 class Scale(Sandbox):
+    @unittest.skipUnless(os.name == "nt", "Windows working set measurements")
+    def test_review_benchmark_verifies_both_size_distributions(self):
+        run = subprocess.run(
+            [sys.executable, "-B", ROOT / "scripts/benchmark.py", "--review", "--count", "100"],
+            cwd=self.root,
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        results = [json.loads(line) for line in run.stdout.splitlines()]
+        self.assertEqual([r["workload"] for r in results], ["unique", "same"])
+        for result in results:
+            self.assertEqual(result["records"], 100)
+            self.assertEqual(result["verified_actions"], 2)
+            stages = result["stages"]
+            self.assertEqual(list(stages), ["scan", "plan", "export"])
+            peaks = [stage["peak_mib"] for stage in stages.values()]
+            self.assertGreater(peaks[0], 0)
+            self.assertEqual(peaks, sorted(peaks))
+            self.assertTrue(all(stage["seconds"] >= 0 for stage in stages.values()))
+
     def test_drive_singletons_are_pruned_after_local_size_lookup(self):
         for local in ([], [(1, "a"), (4, "b"), (4, "c")]):
             cloud = [Entry(str(i), i, 0, str(i), source="drive") for i in (1, 2, 3, 3, 5)]

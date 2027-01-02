@@ -76,10 +76,12 @@ def _configured_cloud_roots() -> set[Path]:
 
 
 @lru_cache(maxsize=4)
-def _cloud_prefixes(profile: str | None, *onedrive: str | None) -> tuple[str, ...]:
+def _cloud_prefixes(profile: str | None, *onedrive: str | None, phone_read=False) -> tuple[str, ...]:
     roots = _configured_cloud_roots()
     roots.update(Path(value) for value in onedrive if value)
     if profile:
+        if not phone_read:
+            roots.add(Path(profile) / "CrossDevice")
         roots.update(
             Path(profile) / folder
             for folder in (
@@ -93,18 +95,19 @@ def _cloud_prefixes(profile: str | None, *onedrive: str | None) -> tuple[str, ..
     return tuple(os.path.normcase(str(root)).rstrip(os.sep) + os.sep for root in roots)
 
 
-def _cloud_check(path: Path) -> None:
+def _cloud_check(path: Path, *, phone_read=False) -> None:
     prefixes = _cloud_prefixes(
         os.environ.get("USERPROFILE" if os.name == "nt" else "HOME"),
         os.environ.get("OneDrive"),
         os.environ.get("OneDriveCommercial"),
         os.environ.get("OneDriveConsumer"),
+        phone_read=phone_read,
     )
     if (os.path.normcase(str(path)) + os.sep).startswith(prefixes):
         raise ValueError(f"Cloud sync location excluded: {path}")
 
 
-def checked(path: str | Path, *, missing: bool = False, pinned=None) -> Path:
+def checked(path: str | Path, *, missing: bool = False, pinned=None, phone_read=False) -> Path:
     """Validate every existing component before descending into it.
 
     A missing suffix is accepted only for intended outputs. Windows enumeration
@@ -131,7 +134,7 @@ def checked(path: str | Path, *, missing: bool = False, pinned=None) -> Path:
         # Normalize the drive too. FindFirstFile supplies canonical components
         # below the root, while SQLite compares path strings byte for byte.
         full = Path(full.drive.upper() + str(full)[len(full.drive) :])
-    _cloud_check(full)
+    _cloud_check(full, phone_read=phone_read)
     if os.name == "nt":
         win32.volume(full)
     current = Path(full.anchor)
@@ -159,11 +162,11 @@ def checked(path: str | Path, *, missing: bool = False, pinned=None) -> Path:
         current = candidate
         if name != candidate.name:
             current = current.with_name(name)
-            _cloud_check(current)
+            _cloud_check(current, phone_read=phone_read)
         if not directory and i + 1 != len(parts):
             raise NotADirectoryError(str(current))
     if current != full:
-        _cloud_check(current)
+        _cloud_check(current, phone_read=phone_read)
     return current
 
 
@@ -209,13 +212,13 @@ def change_ns(path: Path) -> int:
     return win32.change_ns(path) if os.name == "nt" else _info(path).st_ctime_ns
 
 
-def peers(path: Path) -> tuple[Path, ...]:
+def peers(path: Path, *, phone_read: bool = False) -> tuple[Path, ...]:
     """POSIX has no general name enumeration. Callers must also check st_nlink."""
-    path = checked(path)
+    path = checked(path, phone_read=phone_read)
     initial = _info(path)
     if initial.st_nlink == 1 or os.name != "nt":
         return (path,)
-    names = {checked(p) for p in win32.names(path)}
+    names = {checked(p, phone_read=phone_read) for p in win32.names(path)}
     if path not in names or len(names) != initial.st_nlink:
         raise ValueError(f"Incomplete hardlink enumeration: {path}")
     for name in names:
@@ -285,7 +288,7 @@ def linkable(a: Path, b: Path) -> bool:
 
 
 @contextmanager
-def scan_parents(names):
+def scan_parents(names, *, phone_read: bool = False):
     """Reuse a canonical Windows directory only while its entire ancestry is held."""
     with ExitStack() as stack:
         pinned = None
@@ -294,9 +297,9 @@ def scan_parents(names):
             parent = str(path.parent)
             if all(os.path.dirname(name) == parent for name in names):
                 try:
-                    if str(checked(path.parent)) == parent:
+                    if str(checked(path.parent, phone_read=phone_read)) == parent:
                         candidate = stack.enter_context(win32.pin(path))
-                        if str(checked(path.parent)) == parent:
+                        if str(checked(path.parent, phone_read=phone_read)) == parent:
                             candidate.check(path)
                             pinned = candidate
                 except (OSError, ValueError):
@@ -306,9 +309,11 @@ def scan_parents(names):
 
 
 @contextmanager
-def lease(path: Path, *, movable: bool = False, pinned=None) -> Iterator[BufferedReader]:
+def lease(
+    path: Path, *, movable: bool = False, pinned=None, phone_read=False
+) -> Iterator[BufferedReader]:
     """Deny concurrent writes on Windows. POSIX locks are advisory."""
-    path = checked(path, pinned=pinned)
+    path = checked(path, pinned=pinned, phone_read=phone_read and not movable)
     if not stat.S_ISREG(_info(path).st_mode):
         raise ValueError(f"Expected an ordinary file: {path}")
     if sys.platform == "win32":

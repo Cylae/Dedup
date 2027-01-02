@@ -50,8 +50,29 @@ h1 {font-size:clamp(1.75rem,4vw,2.25rem); line-height:1.2; letter-spacing:-.04em
 .split svg {width:100%; height:.55rem; background:#456467; border-radius:.3rem; margin:.5rem 0; display:block; stroke:none}
 .legend {justify-content:space-between; flex-wrap:wrap; font-size:.8rem; gap:.3rem}
 .legend span::before {content:""; display:inline-block; width:.55rem; height:.55rem; border-radius:50%; margin-right:.3rem; background:var(--color)}
-.local {--color:#7bf4c7} .mixed {--color:#ffd18d} .drive {--color:#93bcff}
+.local {--color:#7bf4c7} .mixed {--color:#ffd18d} .drive {--color:#93bcff} .phone {--color:#f7acd8}
 .split rect {fill:var(--color)}
+#phone-inventory {margin-bottom:1rem; padding:1.25rem 1.35rem; overflow-wrap:anywhere}
+#phone-heading {display:flex; align-items:center; gap:.45rem; font-size:1.15rem; letter-spacing:-.02em}
+#phone-heading svg {color:var(--teal); height:1.45rem; width:1.45rem}
+#phone-name {display:block; margin-top:.4rem}
+#phone-bytes {display:block; font-size:1.65rem; line-height:1.3; color:var(--teal)}
+#phone-note {margin-top:.65rem}
+.phone-coverage {display:grid; grid-template-columns:repeat(auto-fit,minmax(10rem,1fr)); gap:.75rem; margin-top:.9rem}
+.phone-coverage>div {background:#f2f9f7; border:1px solid var(--rule); border-radius:.6rem; padding:.7rem .9rem; font-size:.86rem}
+.phone-coverage strong {display:block; font-size:1.15rem; color:var(--teal); line-height:1.35}
+.phone-coverage span {color:var(--muted); font-size:.82rem}
+.phone-columns {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr); gap:1.5rem; margin-top:1rem}
+.phone-columns h3 {margin:0; font-size:.95rem; font-weight:650}
+.phone-columns ul {list-style:none; padding:0; margin:.45rem 0 0}
+.phone-columns li {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.35rem 1rem; border-top:1px solid var(--rule); padding:.55rem 0; font-size:.9rem}
+.phone-columns code {font-size:.82rem}
+.phone-columns strong {white-space:nowrap}
+.phone-columns meter {grid-column:1/-1; width:100%; height:.4rem; border:0; border-radius:.2rem; background:#e4efed}
+.phone-columns meter::-webkit-meter-bar {background:#e4efed; border:none}
+.phone-columns meter::-webkit-meter-optimum-value {background:#16836f}
+.phone-columns meter::-moz-meter-bar {background:#16836f}
+.phone-columns button {font-size:.85rem; min-height:2.1rem; color:var(--teal); padding:.3rem .6rem; margin-top:.3rem}
 summary {list-style:none; padding:.85rem 1.35rem; font-weight:600; color:var(--teal)}
 summary::-webkit-details-marker {display:none}
 summary::before {content:""; width:.48rem; height:.48rem; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(-45deg); margin-right:.25rem}
@@ -99,6 +120,7 @@ article>.row:hover,article:has(.open[aria-expanded="true"])>.row {background:#f2
 .tag {justify-self:start; font-size:.8rem; font-weight:600; border-radius:.4rem; padding:.2rem .55rem; background:#e9eff1; color:#38515a}
 .tag.mixed {background:#eeeafb; color:#594095}
 .tag.drive {background:#e8f2ff; color:#1b5498}
+.tag.phone {background:#fcebf4; color:#833463}
 .tag.keep {color:var(--teal); background:var(--mint)}
 .tag.warn,.note {background:var(--cream); color:var(--amber)}
 .bytes {color:var(--teal)}
@@ -124,6 +146,9 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
   .search {grid-column:1/-1}
   #file-type {max-width:100%}
 }
+@media (max-width:68rem) {
+  .phone-columns {grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:1.2rem}
+}
 @media (max-width:60rem) {
   :root {--cols:minmax(0,1fr) 5rem 3.7rem 6rem 6rem 1.25rem}
   .stats {grid-template-columns:1fr 1fr}
@@ -134,6 +159,8 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
   header .row {min-height:3rem}
   .export {font-size:.86rem; padding:.55rem}
   .intro {margin-top:1.25rem}
+  #phone-inventory {padding:1rem}
+  .phone-columns {grid-template-columns:minmax(0,1fr); gap:1rem}
   .stats strong {font-size:1.35rem}
   .stats>div {padding:.8rem}
   .stats {font-size:.82rem}
@@ -198,16 +225,48 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     <summary id="warning-count"></summary>
     <ul id="warning-list"></ul>
   </details>
+  <section class="panel" id="phone-inventory" aria-labelledby="phone-heading" hidden>
+    <div class="row">
+      <div>
+        <h2 id="phone-heading">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 5h4m-3 14h2"/></svg>
+          Phone storage <span class="tag phone">Read only</span>
+        </h2>
+        <strong id="phone-name"></strong>
+        <code class="muted" id="phone-root"></code>
+      </div>
+      <div><strong id="phone-bytes"></strong><span id="phone-files" class="muted small"></span></div>
+    </div>
+    <p id="phone-note" class="muted small"></p>
+    <div id="phone-coverage" class="phone-coverage" hidden></div>
+    <div id="phone-breakdown" class="phone-columns">
+      <div>
+        <h3>Storage by file type</h3>
+        <ul id="phone-categories"></ul>
+        <button id="phone-types-toggle" aria-controls="phone-categories" aria-expanded="false" hidden></button>
+      </div>
+      <div>
+        <h3>Top folders</h3>
+        <ul id="phone-folders"></ul>
+        <button id="phone-folders-toggle" aria-controls="phone-folders" aria-expanded="false" hidden></button>
+      </div>
+      <div>
+        <h3>Largest files</h3>
+        <ul id="phone-largest"></ul>
+        <button id="phone-files-toggle" aria-controls="phone-largest" aria-expanded="false" hidden></button>
+      </div>
+    </div>
+  </section>
   <section class="panel" aria-label="Matching groups">
     <div class="stats">
-      <div>Potential savings<strong id="potential"></strong></div>
+      <div><span id="potential-label">Potential savings</span><strong id="potential"></strong></div>
       <div>Matching groups<strong id="total"></strong></div>
       <div>Distinct copies<strong id="files"></strong></div>
       <div class="split">Groups by location
         <svg aria-hidden="true" viewBox="0 0 100 1" preserveAspectRatio="none">
-          <rect id="local-bar" class="local" height="1"/><rect id="mixed-bar" class="mixed" height="1"/><rect id="drive-bar" class="drive" height="1"/>
+          <rect id="local-bar" class="local" height="1"/><rect id="mixed-bar" class="mixed" height="1"/><rect id="drive-bar" class="drive" height="1"/><rect id="phone-bar" class="phone" height="1"/>
         </svg>
-        <div class="legend"><span class="local" id="local"></span><span class="mixed" id="mixed"></span><span class="drive" id="drive"></span></div>
+        <div class="legend"><span class="local" id="local"></span><span class="mixed" id="mixed"></span><span class="drive" id="drive"></span><span class="phone" id="phone" hidden></span></div>
       </div>
     </div>
     <details id="compare">
@@ -228,6 +287,9 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
     </label>
     <select id="location" aria-label="Location">
       <option value="">All locations</option><option value="local">Local only</option><option value="mixed">Mixed</option><option value="drive">Drive only</option>
+      <option id="with-phone-filter" value="with-phone" hidden>Includes phone</option>
+      <option id="phone-backed-filter" value="phone-backed" hidden>Backed up (Phone + PC/Drive)</option>
+      <option id="phone-filter" value="phone" hidden>Phone only</option>
     </select>
     <select id="file-type" aria-label="File type" title="Show groups with any matching filename or hardlink"></select>
     <select id="show" aria-label="Show groups with">
@@ -236,7 +298,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
       <option id="planned-filter" value="planned" hidden>In saved plan</option>
     </select>
     <select id="sort" aria-label="Sort groups">
-      <option value="potential">Most potential</option><option value="copies">Most copies</option>
+      <option id="potential-sort" value="potential">Most potential</option><option value="copies">Most copies</option>
       <option value="size">Largest files</option><option value="path">Path A–Z</option>
     </select>
     <button id="shortlist" aria-pressed="false"><svg aria-hidden="true"><use href="#bookmark"/></svg>Shortlist <span id="saved">0</span></button>
@@ -262,7 +324,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
         <button id="go">Go</button>
       </div>
     </div>
-    <div class="columns" aria-hidden="true"><span>Suggested survivor</span><span>Location</span><span>Copies</span><span>File size</span><span>Potential</span><span></span></div>
+    <div class="columns" aria-hidden="true"><span id="copy-label">Suggested survivor</span><span>Location</span><span>Copies</span><span>File size</span><span id="potential-column">Potential</span><span></span></div>
     <div id="groups"></div>
     <div id="empty" hidden><strong id="empty-title"></strong><p class="muted" id="empty-text"></p></div>
     <nav aria-label="Pages" class="row">
@@ -271,7 +333,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
       <button id="next">Next</button>
     </nav>
   </section>
-  <footer class="muted small">Potential savings are logical estimates. This offline report cannot change files. Reloading clears the shortlist.</footer>
+  <footer class="muted small"><span id="estimate">Potential savings are logical estimates.</span> This offline report cannot change files. Reloading clears the shortlist.</footer>
 </main>
 <script type="application/json" id="scan">@@DATA@@</script>
 @@PARTS@@
@@ -280,7 +342,7 @@ footer {text-align:center; margin:1.5rem 0 2.5rem}
 const byId = id => document.getElementById(id);
 let scan;
 const pageSize = 25;
-const places = {local:"Local", mixed:"Mixed", drive:"Drive"};
+const places = {local:"Local", mixed:"Mixed", drive:"Drive", phone:"Phone"};
 const count = new Intl.NumberFormat("en-US").format;
 const selected = new Set();
 const search = byId("search"), shortlist = byId("shortlist");
@@ -321,8 +383,89 @@ function icon(id) {
   return svg;
 }
 
+function phoneList(list, toggle, rows, label) {
+  const limit = 4;
+  for (const row of rows) list.append(row);
+  if (rows.length <= limit) return;
+  toggle.hidden = false;
+  function display(expanded) {
+    for (const row of rows.slice(limit)) row.hidden = !expanded;
+    toggle.setAttribute("aria-expanded",String(expanded));
+    toggle.textContent = expanded ? "Show fewer " + label : "Show all " + count(rows.length) + " " + label;
+  }
+  toggle.onclick = () => display(toggle.getAttribute("aria-expanded") !== "true");
+  display(false);
+}
+
+function describePhone(phone) {
+  const linked = phone.mode === "link";
+  byId("phone-inventory").hidden = false;
+  byId("phone-name").textContent = visible(phone.name);
+  byId("phone-root").textContent = visible(phone.root);
+  byId("phone-bytes").textContent = size(phone.bytes);
+  byId("phone-bytes").title = count(phone.bytes) + " bytes";
+  byId("phone-files").textContent = count(phone.files) + (phone.files === 1 ? " file" : " files") + " in this scan";
+  byId("phone-note").textContent = (linked
+    ? "Phone Link shows a local Windows view that may be incomplete or out of date."
+    : "Only files in this transfer folder are counted, including any received over Bluetooth.")
+    + " Dedup cannot measure the phone’s capacity or delete files in this mode.";
+  byId("phone-breakdown").hidden = !phone.files;
+  const coverage = phone.coverage;
+  const coverageEl = byId("phone-coverage");
+  const cards = [];
+  if (coverage && phone.files) {
+    const card = (title, bytes, files) => {
+      const box = node("div");
+      box.append(node("span",title),node("strong",size(bytes)),node("span",count(files) + (files === 1 ? " file" : " files")));
+      return box;
+    };
+    if (coverage.compared) {
+      cards.push(card("Backed up", coverage.backed_up_bytes, coverage.backed_up_files));
+      cards.push(card("Only on phone", coverage.unbacked_bytes, coverage.unbacked_files));
+    }
+    cards.push(card("Phone duplicates", coverage.internal_duplicate_bytes, coverage.internal_duplicate_files));
+  }
+  coverageEl.replaceChildren(...cards);
+  coverageEl.hidden = !cards.length;
+  const categories = phone.categories.map(item => {
+    const row = node("li"), label = node("span", typeLabels[item.type]);
+    label.append(node("small"," · " + count(item.files) + (item.files === 1 ? " file" : " files")));
+    const meter = node("meter");
+    meter.setAttribute("aria-hidden","true");
+    meter.max = phone.bytes || 1;
+    meter.value = item.bytes;
+    row.append(label,node("strong",size(item.bytes)),meter);
+    return row;
+  });
+  const folders = (phone.folders || []).map(item => {
+    const row = node("li"), label = node("code", item.path);
+    label.append(node("small"," · " + count(item.files) + (item.files === 1 ? " file" : " files")));
+    const meter = node("meter");
+    meter.setAttribute("aria-hidden","true");
+    meter.max = phone.bytes || 1;
+    meter.value = item.bytes;
+    row.append(label,node("strong",size(item.bytes)),meter);
+    return row;
+  });
+  const largest = phone.largest.map(file => {
+    const row = node("li");
+    row.append(node("code",file.path),node("strong",size(file.bytes)));
+    return row;
+  });
+  phoneList(byId("phone-categories"),byId("phone-types-toggle"),categories,"file types");
+  phoneList(byId("phone-folders"),byId("phone-folders-toggle"),folders,"folders");
+  phoneList(byId("phone-largest"),byId("phone-files-toggle"),largest,"largest files");
+  byId("phone").hidden = byId("phone-filter").hidden = byId("with-phone-filter").hidden = false;
+  byId("phone-backed-filter").hidden = !coverage?.compared;
+  byId("potential-label").textContent = byId("potential-column").textContent = "Duplicate bytes";
+  byId("potential-sort").textContent = "Most bytes";
+  byId("copy-label").textContent = "First copy";
+  byId("estimate").textContent = "Duplicate bytes count all but the first copy in each matching group.";
+}
+
 function describeScan() {
   const {stats, warnings, comparison} = scan;
+  if (scan.phone) describePhone(scan.phone);
   for (const [key,label] of Object.entries(typeLabels)) {
     const option = node("option",label);
     option.value = key === "all" ? "" : key;
@@ -388,7 +531,7 @@ function selectionData() {
 }
 
 function summarize() {
-  const kinds = {local:0, mixed:0, drive:0};
+  const kinds = {local:0, mixed:0, drive:0, phone:0};
   let potential = 0, files = 0, offset = 0;
   const impact = new Map();
   let planned = 0, actions = 0, bytes = 0;
@@ -480,7 +623,7 @@ function filter() {
   const location = locationFilter.value, flag = filters[show.value];
   matches = scan.groups.filter(g =>
     (!savedOnly || selected.has(g.id)) &&
-    (!location || g.kind === location) &&
+    (!location || g.kind === location || (location === "with-phone" && g.entries.some(e => e.source === "phone")) || (location === "phone-backed" && g.kind === "mixed" && g.entries.some(e => e.source === "phone"))) &&
     (!family || (groupTypes(g) & family)) &&
     (!flag || flag(g)) &&
     (!query || contains(g.id) || g.entries.some(hit))
@@ -495,7 +638,7 @@ function entryCard(entry, first) {
     const labels = {keep:"Keep", hardlink:"Replace with hardlink", quarantine:"Quarantine",
       delete:"Permanently delete local file", trash:"Move to Drive Trash", unchanged:"No action"};
     badges.append(node("span",labels[entry.decision],entry.decision === "keep" ? "tag keep" : "tag"));
-  } else if (first) badges.append(node("span","Suggested survivor","tag keep"));
+  } else if (first) badges.append(node("span",scan.phone ? "First copy" : "Suggested survivor","tag keep"));
   badges.append(node("span",places[entry.source],"tag " + entry.source));
   if (entry.protected) badges.append(node("span","Protected","tag warn"));
   if (!entry.covered) badges.append(node("span","Incomplete coverage","tag warn"));
@@ -567,7 +710,7 @@ function groupRow(group) {
   const single = node("span",size(keeper.size),"size");
   single.append(node("span"," each","assist"));
   const potential = node("strong",size(group.potential),"bytes");
-  potential.append(node("span"," potential","assist"));
+  potential.append(node("span",scan.phone ? " duplicated" : " potential","assist"));
   button.append(name,node("span",places[group.kind],"tag " + group.kind),copies,single,potential,icon("chevron"));
   button.setAttribute("aria-expanded","false");
   button.onclick = () => {

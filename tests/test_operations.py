@@ -201,6 +201,25 @@ class Execution(Sandbox):
         self.assertTrue(self.b.is_file())
 
 
+class Sessions(Sandbox):
+    def test_missing_directory_is_empty_but_a_blocking_file_is_an_error(self):
+        self.assertEqual(self.cli("sessions", "--details"), {"journals": [], "details": []})
+        self.state.mkdir()
+        (self.state / "sessions").write_bytes(b"occupied")
+        for flags in ((), ("--details",)):
+            with self.subTest(flags=flags):
+                self.assertIn("sessions", self.cli("sessions", *flags, error=True))
+
+    def test_denied_directory_listing_does_not_report_zero_sessions(self):
+        (self.state / "sessions").mkdir(parents=True)
+        # pathlib's directory listing primitive varies by Python version.
+        with (
+            patch("os.scandir", side_effect=PermissionError("listing denied")),
+            patch("os.listdir", side_effect=PermissionError("listing denied")),
+        ):
+            self.assertIn("listing denied", self.cli("sessions", "--details", error=True))
+
+
 class Recovery(Sandbox):
     def setUp(self):
         super().setUp()
@@ -210,6 +229,22 @@ class Recovery(Sandbox):
         self.log = Path(result["journal"])
         (self.row,) = self.cli("restore", self.log)["items"]
         self.backup = Path(self.row["staged"])
+
+    def test_sessions_distinguish_completed_uncertain_and_invalid_journals(self):
+        broken = self.log.with_name("broken.jsonl")
+        broken.write_bytes(b"bad\n")
+        interrupted = self.log.with_name("interrupted.jsonl")
+        interrupted.write_bytes(self.log.read_bytes().splitlines(keepends=True)[0])
+        self.log.with_name("notes.txt").write_bytes(b"ignored")
+        details = self.cli("sessions", "--details")["details"]
+        rows = {Path(row["path"]): row for row in details}
+        self.assertEqual(set(rows), {self.log, interrupted, broken})
+        self.assertIn("error", rows[broken])
+        for path, completed, uncertain in ((self.log, 1, 0), (interrupted, 0, 1)):
+            self.assertEqual(rows[path]["completed"], completed)
+            self.assertEqual(rows[path]["uncertain"], uncertain)
+            self.assertEqual(rows[path]["recovery_candidates"], 1)
+            self.assertEqual(rows[path]["actions"], {"quarantine": 1})
 
     def test_crash_between_rename_and_acknowledgement(self):
         first, _ = self.log.read_bytes().splitlines()

@@ -40,6 +40,10 @@ only an intent. It may have finished before the interruption. The counts
 refer to journal records, so quarantining several hardlink names can
 produce several records for one file.
 
+If the sessions directory has never been created, the list is empty.
+If Dedup cannot list the directory, it reports an error. When a single
+journal fails validation, the other journals still appear with their counts.
+
 Recovery candidates include quarantine, migration and DriveFS records plus
 interrupted hardlink replacements and permanent deletions. The count stays
 the same after a subsequent restore. Use `restore JOURNAL` to check which
@@ -47,6 +51,10 @@ staged items still exist and can be recovered. Check uncertain Drive
 operations in Google Drive before taking further action.
 
 The preview checks the staged object against its recorded identity, length and SHA-256 or tree fingerprint. It walks eligible operations in reverse order. A torn final line is ignored. A malformed complete record stops recovery.
+
+The message **Original operation uncertain** means the original journal has
+an intent without a completion record. The current recovery status can still
+be `ready` if Dedup verifies the staged data and the destination is vacant.
 
 | Status | Meaning |
 | --- | --- |

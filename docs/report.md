@@ -24,6 +24,14 @@ Trash. The exported `PlanRole` column records each decision. A blank value
 means the group has no planned action. **Report only** saves `matches.csv`
 without a plan or approval hash.
 
+[Phone reviews](phone.md) also list logical file sizes, storage by file type,
+top folders, the ten largest files and backup coverage cards (**Backed up**,
+**Only on phone** and **Phone duplicates**). **Includes phone** finds groups
+with a phone copy anywhere in the group. **Backed up (Phone + PC/Drive)** shows
+matches already present on a PC folder or Drive. **Phone only** omits matches
+with a PC or Drive copy. The top panel keeps the original inventory totals while
+the duplicate counts follow the active filters.
+
 The report is a snapshot. Applying the full plan requires a separate
 confirmation in Dedup. Filters and bookmarks never restrict that operation.
 

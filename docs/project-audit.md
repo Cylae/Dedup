@@ -56,7 +56,43 @@ resource. The archive and example ran locally. No hosted CI result is
 assumed. See the
 [development guide](development.md) for reproduction commands.
 
-## Next development priorities
+## Follow-up on 2 January 2027
+
+The [strict Drive option](drive.md#require-sha-256) now covers both legacy
+strategies and separately approved selections. Offline CLI tests exercise
+both types of approval and reject a selected MD5-only action before a journal
+opens. [Session inspection](recovery.md#inspect-an-interrupted-batch) flags
+uncertain outcomes and reports directory access failures.
+
+The [offline review benchmark](validation.md#offline-drive-review-at-scale)
+checks each saved decision through export. The Windows browser script now
+exercises compressed reports, keyboard navigation, selection downloads,
+recovery and [phone reports](phone.md) with folder breakdowns, backup coverage
+and location filters on disposable data.
+
+Phone Link and Bluetooth transfer support now covers `phones --details`
+(file counts, bytes, newest timestamps, skipped counts, transfer folder
+auto-discovery and Windows host process status), folder/coverage analytics in
+the explorer and terminal, `phone-read` scoping for hardlink peer checks and
+directory pinning under `CrossDevice`, hiding unavailable `cache`/`strategy`/
+`review` entries in `--customize`, and `phone-backup --execute BACKUP` for
+verified, idempotent, deduplicated incremental copies journaled as `backup`
+(non-recovery) entries.
+
+All 283 unit and integration tests passed with `-B -W error` on each of Python
+3.12, 3.13, 3.14 and 3.15. Ruff lint and format checks (65 files) and mypy
+`--check-untyped-defs` (26 source files) passed cleanly. The example script,
+reproducible `dist/dedup.pyz` build, isolated `phones --details` check and
+headless Edge Playwright suite (`390px` and `1280px` viewports) passed.
+
+The installed rclone 1.76.1 help and [Drive backend commands](https://rclone.org/drive/#backend-commands)
+offer copy and move by ID. Neither provides an ID-bound Trash operation.
+Issuing a move before [deletefile](https://rclone.org/commands/rclone_deletefile/)
+would introduce an extra remote change and still require a path for the
+last request. Dedup retains the path-based operation and its documented
+race window. No live Drive account or physical disconnect was tested.
+
+## Original development priorities
 
 | Order | Work | Acceptance criterion |
 | --- | --- | --- |
